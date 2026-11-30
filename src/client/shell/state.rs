@@ -589,8 +589,8 @@ pub(super) struct ClientConfirmCloseOverlay {
     pub(super) tab_target: Option<ClientTabCloseConfirmation>,
     pub(super) title: String,
     pub(super) detail: String,
-    /// Confirming runs `workspace.sweep` instead of a close.
-    pub(super) sweep: bool,
+    /// Confirming sends this (a real sweep or restore) instead of a close.
+    pub(super) method: Option<Box<crate::api::schema::Method>>,
 }
 
 #[derive(Debug)]
@@ -670,6 +670,7 @@ pub(super) enum PendingEndpointKind {
         target: super::link_hover::LinkHoverTarget,
     },
     SweepPreview,
+    RestorePreview,
     OpenFile {
         path: std::path::PathBuf,
     },

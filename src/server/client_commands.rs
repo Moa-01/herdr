@@ -51,6 +51,7 @@ const CLIENT_SHELL_METHODS: &[&str] = &[
     "workspace.move",
     "workspace.move_block",
     "workspace.rename",
+    "workspace.restore",
     "workspace.sweep",
     "worktree.create",
     "worktree.list",
@@ -307,6 +308,10 @@ mod tests {
         assert_eq!(
             actual.remove("workspace.sweep").as_deref(),
             Some("a643e796058eca5e5e3005c219f2279901f232b3d7ca67a847e84eb6b9935067")
+        );
+        assert_eq!(
+            actual.remove("workspace.restore").as_deref(),
+            Some("491b1926e18422f209013082a57ff9915fdec82eaa9cc0d8cd1ee2ca4609ce13")
         );
 
         assert_eq!(

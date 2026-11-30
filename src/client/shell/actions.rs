@@ -137,6 +137,20 @@ impl ClientShellState {
                     );
                     return;
                 }
+                if action == crate::input::KeybindAction::RestoreWorkspace {
+                    self.push_endpoint_method_with_kind(
+                        crate::api::schema::Method::WorkspaceRestore(
+                            crate::api::schema::WorkspaceRestoreParams {
+                                workspace_id: None,
+                                all: false,
+                                dry_run: true,
+                            },
+                        ),
+                        PendingEndpointKind::RestorePreview,
+                        outcome,
+                    );
+                    return;
+                }
                 if action == crate::input::KeybindAction::ClosePane {
                     if let Some(pane_id) = self
                         .snapshot
@@ -558,10 +572,14 @@ impl ClientShellState {
                 self.pending_workspace_highlight = None;
             }
             let code = error.code.as_deref().unwrap_or("invalid_response");
-            if !matches!(
-                code,
-                "confirmation_required" | "stale_content" | "stale_target"
-            ) {
+            let no_snapshot = matches!(pending.kind, PendingEndpointKind::RestorePreview)
+                && code == "snapshot_not_found";
+            if !no_snapshot
+                && !matches!(
+                    code,
+                    "confirmation_required" | "stale_content" | "stale_target"
+                )
+            {
                 let (kind, notice_code, title, body) = match code {
                     "endpoint_timeout" => (
                         ClientEndpointNoticeKind::Timeout,
@@ -863,6 +881,18 @@ impl ClientShellState {
                 }) = result
                 {
                     self.open_sweep_confirmation(&workspaces);
+                }
+                return (true, Vec::new());
+            }
+            PendingEndpointKind::RestorePreview => {
+                match result {
+                    Ok(crate::api::schema::ResponseResult::WorkspaceRestore {
+                        workspaces, ..
+                    }) => self.open_restore_confirmation(&workspaces),
+                    Err(error) if error.code.as_deref() == Some("snapshot_not_found") => {
+                        self.open_restore_confirmation(&[])
+                    }
+                    _ => {}
                 }
                 return (true, Vec::new());
             }

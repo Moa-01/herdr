@@ -540,6 +540,7 @@ impl ClientShellState {
                 | PendingEndpointKind::PaneLinkResolve { .. }
                 | PendingEndpointKind::OpenFile { .. }
                 | PendingEndpointKind::SweepPreview
+                | PendingEndpointKind::RestorePreview
                 | PendingEndpointKind::CopyMotion { .. }
                 | PendingEndpointKind::CopySearch { .. },
                 Err(_),

@@ -360,6 +360,7 @@ pub struct Keybinds {
     pub rename_workspace: ActionKeybinds,
     pub close_workspace: ActionKeybinds,
     pub sweep_workspaces: ActionKeybinds,
+    pub restore_workspace: ActionKeybinds,
     pub workspace_picker: ActionKeybinds,
     pub goto: ActionKeybinds,
     pub detach: ActionKeybinds,
@@ -545,6 +546,7 @@ impl Config {
             rename_workspace: empty_action!(),
             close_workspace: empty_action!(),
             sweep_workspaces: empty_action!(),
+            restore_workspace: empty_action!(),
             workspace_picker: empty_action!(),
             goto: empty_action!(),
             detach: empty_action!(),
@@ -676,6 +678,7 @@ impl Config {
             apply_action!(keybinds.rename_workspace, rename_workspace, source);
             apply_action!(keybinds.close_workspace, close_workspace, source);
             apply_action!(keybinds.sweep_workspaces, sweep_workspaces, source);
+            apply_action!(keybinds.restore_workspace, restore_workspace, source);
             apply_action!(keybinds.workspace_picker, workspace_picker, source);
             apply_action!(keybinds.goto, goto, source);
             apply_action!(keybinds.detach, detach, source);
