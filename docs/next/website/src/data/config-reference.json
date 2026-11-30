@@ -854,6 +854,12 @@
           "description": "Toggle sidebar collapse."
         },
         {
+          "key": "keys.toggle_agent_group",
+          "type": "keybinding",
+          "default": "\"prefix+f\"",
+          "description": "Fold or unfold the focused workspace's agent group."
+        },
+        {
           "key": "keys.indexed.tabs",
           "type": "string",
           "default": "unset",
