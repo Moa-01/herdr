@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 
 use crate::api::schema::{
-    Method, WorkspaceCreateParams, WorkspaceRenameParams, WorkspaceReportMetadataParams,
+    Method, Request, WorkspaceCreateParams, WorkspaceRenameParams, WorkspaceReportMetadataParams,
+    WorkspaceSweepEntry, WorkspaceSweepKind, WorkspaceSweepParams,
 };
 
 pub(super) fn run_workspace_command(args: &[String]) -> std::io::Result<i32> {
@@ -18,6 +19,7 @@ pub(super) fn run_workspace_command(args: &[String]) -> std::io::Result<i32> {
         "rename" => workspace_rename(&args[1..]),
         "report-metadata" => workspace_report_metadata(&args[1..]),
         "close" => workspace_close(&args[1..]),
+        "sweep" => workspace_sweep(&args[1..]),
         "help" | "--help" | "-h" => {
             print_workspace_help();
             Ok(0)
@@ -250,4 +252,157 @@ fn print_workspace_help() {
     eprintln!("  herdr workspace rename <workspace_id> <label>");
     eprintln!("  herdr workspace report-metadata <workspace_id> --source ID [--token NAME=VALUE] [--clear-token NAME] [--seq N] [--ttl-ms N]");
     eprintln!("  herdr workspace close <workspace_id> [--group]");
+    eprintln!("  {WORKSPACE_SWEEP_USAGE}");
+}
+
+const WORKSPACE_SWEEP_USAGE: &str =
+    "herdr workspace sweep [--workspace <workspace_id>] [--force] [--yes]";
+
+#[derive(Debug, PartialEq, Eq)]
+struct SweepArgs {
+    workspace_id: Option<String>,
+    force: bool,
+    yes: bool,
+}
+
+fn parse_sweep_args(args: &[String]) -> Result<SweepArgs, String> {
+    let mut parsed = SweepArgs {
+        workspace_id: None,
+        force: false,
+        yes: false,
+    };
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--workspace" => {
+                let Some(value) = args.get(index + 1) else {
+                    return Err("missing value for --workspace".into());
+                };
+                parsed.workspace_id = Some(super::normalize_workspace_id(value));
+                index += 2;
+            }
+            "--force" => {
+                parsed.force = true;
+                index += 1;
+            }
+            "--yes" | "-y" => {
+                parsed.yes = true;
+                index += 1;
+            }
+            other => {
+                return Err(format!(
+                    "unknown option: {other}\nusage: {WORKSPACE_SWEEP_USAGE}"
+                ))
+            }
+        }
+    }
+    Ok(parsed)
+}
+
+/// Runs the dry run, shows the plan, asks for confirmation, then sweeps.
+fn workspace_sweep(args: &[String]) -> std::io::Result<i32> {
+    use std::io::IsTerminal;
+
+    let args = match parse_sweep_args(args) {
+        Ok(args) => args,
+        Err(err) => {
+            eprintln!("{err}");
+            return Ok(2);
+        }
+    };
+    let params = |dry_run| WorkspaceSweepParams {
+        workspace_id: args.workspace_id.clone(),
+        force: args.force,
+        dry_run,
+    };
+    let plan = super::send_request(&Request {
+        id: "cli:workspace:sweep:plan".into(),
+        method: Method::WorkspaceSweep(params(true)),
+    })?;
+    if plan.get("error").is_some() {
+        return super::print_response(&plan);
+    }
+    let workspaces: Vec<WorkspaceSweepEntry> = plan
+        .pointer("/result/workspaces")
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(std::io::Error::other)?
+        .unwrap_or_default();
+    if workspaces.is_empty() {
+        eprintln!("nothing to sweep");
+        return Ok(0);
+    }
+    eprint!("{}", describe_sweep_plan(&workspaces));
+    if !args.yes {
+        if !std::io::stdin().is_terminal() {
+            eprintln!("workspace sweep requires --yes when stdin is not interactive");
+            return Ok(2);
+        }
+        if !super::plugin::confirm("sweep these workspaces?")? {
+            eprintln!("sweep aborted");
+            return Ok(1);
+        }
+    }
+    super::print_response(&super::send_request(&Request {
+        id: "cli:workspace:sweep".into(),
+        method: Method::WorkspaceSweep(params(false)),
+    })?)
+}
+
+fn describe_sweep_plan(workspaces: &[WorkspaceSweepEntry]) -> String {
+    let count_agents = |entry: &WorkspaceSweepEntry| {
+        entry
+            .panes
+            .iter()
+            .filter(|pane| pane.agent.is_some())
+            .count()
+    };
+    let panes: usize = workspaces.iter().map(|entry| entry.panes.len()).sum();
+    let agents: usize = workspaces.iter().map(count_agents).sum();
+    let mut text = format!(
+        "sweep will close {panes} pane(s) and end {agents} agent(s) in {} workspace(s):\n",
+        workspaces.len()
+    );
+    for entry in workspaces {
+        let kind = match entry.kind {
+            WorkspaceSweepKind::Full => "full",
+            WorkspaceSweepKind::Partial => "partial",
+        };
+        text.push_str(&format!(
+            "  {} ({}): {kind} sweep, {} pane(s), {} agent(s)",
+            entry.label,
+            entry.workspace_id,
+            entry.panes.len(),
+            count_agents(entry)
+        ));
+        if let Some(cwd) = &entry.fresh_pane_cwd {
+            text.push_str(&format!(", fresh shell in {cwd}"));
+        }
+        text.push('\n');
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| value.to_string()).collect()
+    }
+
+    #[test]
+    fn sweep_args_parse_flags_and_reject_unknown_options() {
+        assert_eq!(
+            parse_sweep_args(&args(&["--force", "-y"])),
+            Ok(SweepArgs {
+                workspace_id: None,
+                force: true,
+                yes: true,
+            })
+        );
+        assert!(parse_sweep_args(&args(&["--workspace"])).is_err());
+        assert!(parse_sweep_args(&args(&["--all"])).is_err());
+    }
 }

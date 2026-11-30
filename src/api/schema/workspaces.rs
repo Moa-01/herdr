@@ -26,6 +26,46 @@ pub struct WorkspaceCloseParams {
     pub close_group: bool,
 }
 
+/// Parameters for `workspace.sweep`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct WorkspaceSweepParams {
+    /// Limit the sweep to this workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
+    /// Treat working agents as sweepable.
+    #[serde(default, skip_serializing_if = "super::is_false")]
+    pub force: bool,
+    /// Return the plan without changing anything.
+    #[serde(default, skip_serializing_if = "super::is_false")]
+    pub dry_run: bool,
+}
+
+/// How a sweep treats one workspace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceSweepKind {
+    /// Every agent is sweepable: all panes close and one fresh shell pane opens.
+    Full,
+    /// A working agent stays: only the sweepable agent panes close.
+    Partial,
+}
+
+/// One workspace in a sweep plan or outcome.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct WorkspaceSweepEntry {
+    pub workspace_id: String,
+    pub label: String,
+    pub kind: WorkspaceSweepKind,
+    /// Panes the sweep closes; panes with `agent` set are the agents it ends.
+    pub panes: Vec<super::panes::PaneInfo>,
+    /// Folder of the fresh shell pane a full sweep opens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fresh_pane_cwd: Option<String>,
+    /// The fresh pane a full sweep opened; absent in a dry run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fresh_pane_id: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct WorkspaceRenameParams {
     pub workspace_id: String,

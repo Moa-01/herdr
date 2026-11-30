@@ -3365,6 +3365,7 @@ impl HeadlessServer {
             changed = true;
         }
 
+        changed |= self.app.close_due_sweep_panes(now);
         changed |= self.app.handle_tab_bar_status_tasks(now);
 
         if geometry_dirty {

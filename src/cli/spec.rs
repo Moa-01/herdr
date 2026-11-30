@@ -227,6 +227,18 @@ fn workspace_command() -> Command {
                 .arg(option("ttl-ms", "N")),
         )
         .subcommand(id_command("close", "workspace_id", "Close a workspace"))
+        .subcommand(
+            Command::new("sweep")
+                .about("End sweepable agents in other workspaces to free memory")
+                .arg(option("workspace", "WORKSPACE_ID"))
+                .arg(flag("force"))
+                .arg(
+                    Arg::new("yes")
+                        .short('y')
+                        .long("yes")
+                        .action(ArgAction::SetTrue),
+                ),
+        )
 }
 
 fn worktree_command() -> Command {

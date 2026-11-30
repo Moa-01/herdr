@@ -4512,6 +4512,27 @@
           ],
           "type": "object"
         },
+        "WorkspaceSweepParams": {
+          "description": "Parameters for `workspace.sweep`.",
+          "properties": {
+            "dry_run": {
+              "description": "Return the plan without changing anything.",
+              "type": "boolean"
+            },
+            "force": {
+              "description": "Treat working agents as sweepable.",
+              "type": "boolean"
+            },
+            "workspace_id": {
+              "description": "Limit the sweep to this workspace.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
         "WorkspaceTarget": {
           "properties": {
             "workspace_id": {
@@ -6305,6 +6326,22 @@
             },
             "params": {
               "$ref": "#/schemas/request/$defs/PluginPaneCloseParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "workspace.sweep",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/WorkspaceSweepParams"
             }
           },
           "required": [
@@ -9276,6 +9313,30 @@
               "type": "object"
             },
             {
+              "description": "Plan (dry run) or outcome of `workspace.sweep`; empty when there is nothing to sweep.",
+              "properties": {
+                "dry_run": {
+                  "type": "boolean"
+                },
+                "type": {
+                  "const": "workspace_sweep",
+                  "type": "string"
+                },
+                "workspaces": {
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/WorkspaceSweepEntry"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "type",
+                "dry_run",
+                "workspaces"
+              ],
+              "type": "object"
+            },
+            {
               "properties": {
                 "source": {
                   "$ref": "#/schemas/success_response/$defs/WorktreeSourceInfo"
@@ -10637,6 +10698,63 @@
             "agent_status"
           ],
           "type": "object"
+        },
+        "WorkspaceSweepEntry": {
+          "description": "One workspace in a sweep plan or outcome.",
+          "properties": {
+            "fresh_pane_cwd": {
+              "description": "Folder of the fresh shell pane a full sweep opens.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "fresh_pane_id": {
+              "description": "The fresh pane a full sweep opened; absent in a dry run.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "$ref": "#/schemas/success_response/$defs/WorkspaceSweepKind"
+            },
+            "label": {
+              "type": "string"
+            },
+            "panes": {
+              "description": "Panes the sweep closes; panes with `agent` set are the agents it ends.",
+              "items": {
+                "$ref": "#/schemas/success_response/$defs/PaneInfo"
+              },
+              "type": "array"
+            },
+            "workspace_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "workspace_id",
+            "label",
+            "kind",
+            "panes"
+          ],
+          "type": "object"
+        },
+        "WorkspaceSweepKind": {
+          "description": "How a sweep treats one workspace.",
+          "oneOf": [
+            {
+              "const": "full",
+              "description": "Every agent is sweepable: all panes close and one fresh shell pane opens.",
+              "type": "string"
+            },
+            {
+              "const": "partial",
+              "description": "A working agent stays: only the sweepable agent panes close.",
+              "type": "string"
+            }
+          ]
         },
         "WorkspaceWorktreeInfo": {
           "properties": {

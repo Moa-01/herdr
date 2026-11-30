@@ -18,7 +18,7 @@ use super::plugins::{
 use super::server::ServerCapabilities;
 use super::session::SessionSnapshot;
 use super::tabs::TabInfo;
-use super::workspaces::WorkspaceInfo;
+use super::workspaces::{WorkspaceInfo, WorkspaceSweepEntry};
 use super::worktrees::{WorktreeInfo, WorktreeSourceInfo};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -61,6 +61,11 @@ pub enum ResponseResult {
     },
     WorkspaceList {
         workspaces: Vec<WorkspaceInfo>,
+    },
+    /// Plan (dry run) or outcome of `workspace.sweep`; empty when there is nothing to sweep.
+    WorkspaceSweep {
+        dry_run: bool,
+        workspaces: Vec<WorkspaceSweepEntry>,
     },
     WorktreeList {
         source: WorktreeSourceInfo,

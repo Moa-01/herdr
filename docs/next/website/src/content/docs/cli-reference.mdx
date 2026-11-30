@@ -160,6 +160,7 @@ herdr workspace focus <workspace_id>
 herdr workspace rename <workspace_id> <label>
 herdr workspace report-metadata <workspace_id> --source ID [--token NAME=VALUE] [--clear-token NAME] [--seq N] [--ttl-ms N]
 herdr workspace close <workspace_id> [--group]
+herdr workspace sweep [--workspace <workspace_id>] [--force] [--yes]
 ```
 
 Create a workspace without stealing focus:
@@ -169,6 +170,8 @@ herdr workspace create --cwd ~/project --label api --no-focus
 ```
 
 A workspace is a top-level project or work context. Creating one also creates its first tab and root pane. The JSON response exposes their IDs as `.result.workspace.workspace_id`, `.result.tab.tab_id`, and `.result.root_pane.pane_id`.
+
+`workspace sweep` frees memory by ending every agent that is not working, in every workspace except the current one. A workspace whose agents are all idle, done, blocked or unknown is reset to one fresh shell pane in the folder of the pane that was focused there; every other tab and pane in it closes. A workspace with a working agent keeps the working agent and all non-agent panes and loses only its other agent panes. Workspaces without agents are untouched and every workspace stays open. Each agent first gets its exit input (Ctrl+C twice) and its pane closes about two seconds later if it is still running. The command prints the plan and asks for confirmation; `--yes` skips the prompt, `--force` also ends working agents, and `--workspace` limits the sweep to one workspace. The socket method is `workspace.sweep` with `dry_run`, `force` and `workspace_id`.
 
 ## Worktrees
 
