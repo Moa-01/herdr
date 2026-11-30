@@ -255,3 +255,24 @@ fn no_snapshot_shows_a_message_instead_of_a_prompt() {
     assert!(!text.contains("Action rejected"), "{text}");
 }
 
+#[test]
+fn a_long_restore_plan_fits_the_screen_with_a_count_of_the_rest() {
+    let panes: Vec<_> = (0..30)
+        .map(|n| serde_json::json!({"kind": "command", "cwd": "/src", "command": format!("job-{n}")}))
+        .collect();
+    let plan: ResponseResult = serde_json::from_value(serde_json::json!({
+        "type": "workspace_restore",
+        "dry_run": true,
+        "workspaces": [{"workspace_id": "w_7", "label": "api", "mode": "append", "panes": panes}],
+    }))
+    .expect("restore result");
+    let (mut state, _) = press_restore(Ok(plan));
+
+    let text = frame_rows(&state.compose(106, 14).unwrap()).join("\n");
+
+    assert!(text.contains("Restore api: 30 panes?"), "{text}");
+    assert!(text.contains("job-0"), "{text}");
+    assert!(!text.contains("job-29"), "{text}");
+    assert!(text.contains("+24 more"), "{text}");
+    assert!(text.contains("confirm"), "{text}");
+}

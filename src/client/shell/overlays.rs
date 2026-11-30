@@ -1258,7 +1258,15 @@ fn render_confirm_close_overlay(
     c: &ClientConfirmCloseOverlay,
     p: &Palette,
 ) -> Option<OverlayRender> {
-    let lines: Vec<&str> = c.detail.lines().collect();
+    // Title, detail lines, a gap and the buttons, inside a border; the detail
+    // gets whatever height the screen leaves, the rest summed up as "+N more".
+    let mut lines: Vec<String> = c.detail.lines().map(str::to_owned).collect();
+    let room = usize::from(b.area.height.saturating_sub(2 + 5)).max(1);
+    if lines.len() > room {
+        let hidden = lines.len() - (room - 1);
+        lines.truncate(room - 1);
+        lines.push(format!("+{hidden} more"));
+    }
     let q = popup(b.area, 64, 5 + lines.len().max(1) as u16)?;
     let i = panel(b, q, p.red, p.panel_bg)?;
     put_text(
@@ -1272,7 +1280,6 @@ fn render_confirm_close_overlay(
             .bg(p.panel_bg)
             .add_modifier(Modifier::BOLD),
     );
-    // ponytail: detail lines past the screen height are cut; scroll if plans get that long.
     let buttons = i.height.saturating_sub(1);
     for (y, line) in (i.y + 1..i.y + buttons.saturating_sub(1)).zip(&lines) {
         put_text(
