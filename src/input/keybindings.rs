@@ -25,6 +25,7 @@ pub(crate) enum KeybindAction {
     RenameWorkspace,
     CloseWorkspace,
     SweepWorkspaces,
+    RestoreWorkspace,
     SwitchWorkspace(usize),
     SwitchTab(usize),
     FocusAgent(usize),
@@ -108,6 +109,7 @@ pub(crate) fn resolve_non_indexed_action(
         (&keybinds.rename_workspace, KeybindAction::RenameWorkspace),
         (&keybinds.close_workspace, KeybindAction::CloseWorkspace),
         (&keybinds.sweep_workspaces, KeybindAction::SweepWorkspaces),
+        (&keybinds.restore_workspace, KeybindAction::RestoreWorkspace),
         (
             &keybinds.previous_workspace,
             KeybindAction::PreviousWorkspace,
@@ -285,6 +287,36 @@ mod tests {
                 &TerminalKey::new(KeyCode::Char('z'), KeyModifiers::SHIFT)
             ),
             Some(KeybindMatch::Action(KeybindAction::SweepWorkspaces))
+        ));
+    }
+
+    #[test]
+    fn restore_workspace_defaults_to_prefix_shift_backtick_and_is_configurable() {
+        let keybinds = crate::config::Config::default().keybinds();
+        // Shift+backtick arrives as a plain `~`, as shifted `~`, or as backtick with a shifted codepoint.
+        for key in [
+            TerminalKey::new(KeyCode::Char('~'), KeyModifiers::empty()),
+            TerminalKey::new(KeyCode::Char('~'), KeyModifiers::SHIFT),
+            TerminalKey::new(KeyCode::Char('`'), KeyModifiers::SHIFT)
+                .with_shifted_codepoint('~' as u32),
+        ] {
+            assert!(
+                matches!(
+                    resolve_prefix_binding(&keybinds, &key),
+                    Some(KeybindMatch::Action(KeybindAction::RestoreWorkspace))
+                ),
+                "{key:?}"
+            );
+        }
+        let config: crate::config::Config =
+            toml::from_str("[keys]\nrestore_workspace = \"prefix+shift+r\"").unwrap();
+        assert!(config.collect_diagnostics().is_empty());
+        assert!(matches!(
+            resolve_prefix_binding(
+                &config.keybinds(),
+                &TerminalKey::new(KeyCode::Char('r'), KeyModifiers::SHIFT)
+            ),
+            Some(KeybindMatch::Action(KeybindAction::RestoreWorkspace))
         ));
     }
 

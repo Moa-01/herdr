@@ -143,6 +143,10 @@ pub(crate) fn keybind_help_groups(
                     "sweep workspaces",
                 ),
                 entry(
+                    binding_label(&keybinds.restore_workspace),
+                    "restore workspace",
+                ),
+                entry(
                     binding_label(&keybinds.previous_workspace),
                     "previous workspace",
                 ),
@@ -317,6 +321,17 @@ mod tests {
             .flat_map(|(_, entries)| entries)
             .find(|(_, label)| label.as_ref() == "sweep workspaces")
             .expect("sweep entry");
+        assert_ne!(entry.0, "unset");
+    }
+
+    #[test]
+    fn help_lists_the_restore_binding() {
+        let groups = keybind_help_groups(&crate::config::Config::default().keybinds(), &[]);
+        let entry = groups
+            .iter()
+            .flat_map(|(_, entries)| entries)
+            .find(|(_, label)| label.as_ref() == "restore workspace")
+            .expect("restore entry");
         assert_ne!(entry.0, "unset");
     }
 

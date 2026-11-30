@@ -1258,7 +1258,8 @@ fn render_confirm_close_overlay(
     c: &ClientConfirmCloseOverlay,
     p: &Palette,
 ) -> Option<OverlayRender> {
-    let q = popup(b.area, 64, 6)?;
+    let lines: Vec<&str> = c.detail.lines().collect();
+    let q = popup(b.area, 64, 5 + lines.len().max(1) as u16)?;
     let i = panel(b, q, p.red, p.panel_bg)?;
     put_text(
         b,
@@ -1271,15 +1272,19 @@ fn render_confirm_close_overlay(
             .bg(p.panel_bg)
             .add_modifier(Modifier::BOLD),
     );
-    put_text(
-        b,
-        i.x,
-        i.y + 1,
-        i.width,
-        &format!(" {}", c.detail),
-        Style::default().fg(p.text).bg(p.panel_bg),
-    );
-    let rs = row(i, &[13, 12], 2, 3);
+    // ponytail: detail lines past the screen height are cut; scroll if plans get that long.
+    let buttons = i.height.saturating_sub(1);
+    for (y, line) in (i.y + 1..i.y + buttons.saturating_sub(1)).zip(&lines) {
+        put_text(
+            b,
+            i.x,
+            y,
+            i.width,
+            &format!(" {line}"),
+            Style::default().fg(p.text).bg(p.panel_bg),
+        );
+    }
+    let rs = row(i, &[13, 12], 2, buttons);
     let [ok, cancel] = rs.as_slice() else {
         return None;
     };

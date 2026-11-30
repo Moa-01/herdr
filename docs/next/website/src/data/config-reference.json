@@ -542,6 +542,12 @@
           "description": "Sweep every workspace except the current one, like `herdr workspace sweep`. Shows the dry-run counts in a confirm prompt first, or a short message when there is nothing to sweep."
         },
         {
+          "key": "keys.restore_workspace",
+          "type": "keybinding",
+          "default": "\"prefix+~\"",
+          "description": "Restore the current workspace from its sweep snapshot, like `herdr workspace restore`. `~` is shift+backtick. Lists each pane and the command it will run in a confirm prompt first, or shows a short message when the workspace has no snapshot."
+        },
+        {
           "key": "keys.workspace_picker",
           "type": "keybinding",
           "default": "\"prefix+w\"",

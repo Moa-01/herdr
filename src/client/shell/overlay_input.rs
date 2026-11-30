@@ -1082,12 +1082,8 @@ impl ClientShellState {
             return;
         };
         outcome.repaint = true;
-        let method = if confirm.sweep {
-            crate::api::schema::Method::WorkspaceSweep(crate::api::schema::WorkspaceSweepParams {
-                workspace_id: None,
-                force: false,
-                dry_run: false,
-            })
+        let method = if let Some(method) = confirm.method {
+            *method
         } else if let Some(target) = confirm.tab_target {
             if target.workspace.endpoint_id != self.active_endpoint_id
                 || !self.navigation_target_valid(&target.workspace)
@@ -1220,7 +1216,7 @@ impl ClientShellState {
                     "Close workspace?".to_owned()
                 },
                 detail: format!("{} — {scope}", workspace.label),
-                sweep: false,
+                method: None,
             },
         ));
         true
@@ -1270,7 +1266,68 @@ impl ClientShellState {
                     count(agents, "agent")
                 ),
                 detail: labels,
-                sweep: true,
+                method: Some(Box::new(crate::api::schema::Method::WorkspaceSweep(
+                    crate::api::schema::WorkspaceSweepParams {
+                        workspace_id: None,
+                        force: false,
+                        dry_run: false,
+                    },
+                ))),
+            },
+        ));
+    }
+
+    /// Asks before running the restore a dry run planned, listing each pane and the
+    /// command it will run, or says there is no snapshot to restore.
+    pub(super) fn open_restore_confirmation(
+        &mut self,
+        workspaces: &[crate::api::schema::WorkspaceRestoreEntry],
+    ) {
+        use crate::api::schema::WorkspaceRestorePaneKind as Kind;
+        let [entry] = workspaces else {
+            self.push_endpoint_notice(
+                ClientEndpointNoticeKind::Rejected,
+                "workspace.restore:empty",
+                "Nothing to restore",
+                "This workspace has no sweep snapshot.",
+            );
+            return;
+        };
+        let detail = entry
+            .panes
+            .iter()
+            .map(|pane| {
+                let what = match pane.kind {
+                    Kind::AgentResume => "resume",
+                    Kind::AgentFresh => "start fresh",
+                    Kind::Command => "run",
+                    Kind::Shell => "shell",
+                };
+                match &pane.command {
+                    Some(command) => format!("{what} {command} · {}", pane.cwd),
+                    None => format!("{what} · {}", pane.cwd),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let panes = match entry.panes.len() {
+            1 => "1 pane".to_owned(),
+            n => format!("{n} panes"),
+        };
+        self.overlay = Some(ClientShellOverlay::ConfirmClose(
+            ClientConfirmCloseOverlay {
+                workspace_id: String::new(),
+                close_group: false,
+                tab_target: None,
+                title: format!("Restore {}: {panes}?", entry.label),
+                detail,
+                method: Some(Box::new(crate::api::schema::Method::WorkspaceRestore(
+                    crate::api::schema::WorkspaceRestoreParams {
+                        workspace_id: Some(entry.workspace_id.clone()),
+                        all: false,
+                        dry_run: false,
+                    },
+                ))),
             },
         ));
     }
