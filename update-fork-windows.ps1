@@ -3,7 +3,7 @@
 #
 #   .\update-fork-windows.ps1              merge newest upstream tag (if new), push, build, install
 #   .\update-fork-windows.ps1 -Tag v0.9.7  merge a specific tag
-#   .\update-fork-windows.ps1 -Install     skip the merge; build + install origin/sidebar-fold as is
+#   .\update-fork-windows.ps1 -Install     skip the merge; build + install origin/fork as is
 #
 # Installs to ~\.local\herdr-fork (must be first on PATH). Previous binary kept as herdr-previous.exe.
 #Requires -Version 7.2
@@ -11,7 +11,7 @@ param([string]$Tag, [switch]$Install)
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 $Repo = 'Moa-01/herdr'
-$Branch = 'sidebar-fold'
+$Branch = 'fork'
 $Dest = Join-Path $HOME '.local\herdr-fork'
 
 function Run { & $args[0] $args[1..($args.Count - 1)]; if ($LASTEXITCODE) { throw "failed: $args" } }
@@ -38,7 +38,7 @@ if (-not $Install) {
     git merge --no-edit $Tag
     if ($LASTEXITCODE) {
         Write-Host "`nconflicts in:"; git diff --name-only --diff-filter=U
-        Write-Host 'fix them, then: git add -A; git commit --no-edit; git push origin sidebar-fold; .\update-fork-windows.ps1 -Install'
+        Write-Host 'fix them, then: git add -A; git commit --no-edit; git push origin fork; .\update-fork-windows.ps1 -Install'
         exit 1
     }
     Run git push origin $Branch

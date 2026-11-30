@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bring this fork up to the newest herdr release while keeping the sidebar-fold changes,
+# Bring this fork up to the newest herdr release while keeping the fork changes,
 # then build, install, push, and live-hand-off the running server (panes keep running).
 #
 #   ./update-fork.sh            merge the newest stable upstream tag
@@ -8,7 +8,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 export PATH="$HOME/.local/bin:$PATH" # zig + herdr
-BRANCH=sidebar-fold
+BRANCH=fork
 BIN="$HOME/.local/bin/herdr"
 
 [ "$(git branch --show-current)" = "$BRANCH" ] || { echo "switch to $BRANCH first"; exit 1; }

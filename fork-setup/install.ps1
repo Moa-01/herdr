@@ -1,5 +1,5 @@
 # Install or update the Moa-01/herdr fork on Windows. No Rust or Zig needed: it takes
-# the newest Windows build of the sidebar-fold branch from the fork's GitHub Actions.
+# the newest Windows build of the fork branch from the fork's GitHub Actions.
 # Your herdr config (keybindings included) is not touched.
 #
 #   .\fork-setup\install.ps1                  install the newest build + the Claude Code cwd hook
@@ -13,7 +13,7 @@
 #Requires -Version 7.2
 param([string]$Repo = 'Moa-01/herdr', [switch]$NoClaudeHook, [switch]$HookOnly)
 $ErrorActionPreference = 'Stop'
-$Branch = 'sidebar-fold'
+$Branch = 'fork'
 $Dest = Join-Path $HOME '.local\herdr-fork'
 $Workflow = 'build-artifacts-manual.yml'
 

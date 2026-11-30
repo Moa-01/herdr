@@ -2,7 +2,7 @@
 
 This fork is stock [herdr](https://github.com/herdrdev/herdr) plus a few sidebar
 features. It follows upstream releases, and the fork's code lives on the
-`sidebar-fold` branch.
+`fork` branch.
 
 **Your config stays yours.** The installer never touches
 `~/.config/herdr/config.toml`, so your prefix, keybindings, theme and plugins carry
@@ -47,7 +47,7 @@ You need git, [Rust](https://rustup.rs) and [Zig 0.16.0](https://ziglang.org/dow
 The Claude Code hook also needs `jq`.
 
 ```bash
-git clone -b sidebar-fold https://github.com/Moa-01/herdr ~/herdr-fork
+git clone -b fork https://github.com/Moa-01/herdr ~/herdr-fork
 ~/herdr-fork/fork-setup/install.sh
 ```
 
@@ -83,7 +83,7 @@ from its GitHub Actions. You need PowerShell 7.2+ and the GitHub CLI, logged in
 (`winget install GitHub.cli`, then `gh auth login`).
 
 ```powershell
-git clone -b sidebar-fold https://github.com/Moa-01/herdr $HOME\herdr-fork
+git clone -b fork https://github.com/Moa-01/herdr $HOME\herdr-fork
 herdr server stop   # if herdr is running: Windows has no live handoff
 & $HOME\herdr-fork\fork-setup\install.ps1
 ```
