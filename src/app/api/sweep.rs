@@ -749,12 +749,17 @@ mod tests {
             app.public_pane_id(ws_idx, remaining[0]),
             Some(fresh_pane_id)
         );
+        // Windows may report the temp dir as an 8.3 short path on one side
+        // and the long path on the other, so compare resolved paths.
+        let fresh_cwd = app
+            .pane_metadata(ws_idx, remaining[0])
+            .unwrap()
+            .cwd
+            .map(std::path::PathBuf::from)
+            .expect("fresh pane has a cwd");
         assert_eq!(
-            app.pane_metadata(ws_idx, remaining[0])
-                .unwrap()
-                .cwd
-                .map(std::path::PathBuf::from),
-            Some(focused_cwd)
+            std::fs::canonicalize(fresh_cwd).unwrap(),
+            std::fs::canonicalize(&focused_cwd).unwrap()
         );
         shutdown_test_runtimes(&mut app);
     }
