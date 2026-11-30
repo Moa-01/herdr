@@ -1930,7 +1930,9 @@ fn file_panel_opens_files_in_a_split_or_a_new_tab() {
         assert!(matches!(&request.method,
             crate::api::schema::Method::PaneSendInput(params)
                 if params.pane_id == "pane_9"
-                    && params.text.ends_with("notes.md'")
+                    // POSIX shells end with the quoted path; Windows' default
+                    // PowerShell command adds an exit check after it.
+                    && params.text.contains("notes.md'")
                     && params.keys == ["Enter"]));
     }
     std::fs::remove_dir_all(&dir).unwrap();
