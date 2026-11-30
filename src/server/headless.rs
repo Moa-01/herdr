@@ -3365,7 +3365,18 @@ impl HeadlessServer {
             changed = true;
         }
 
-        changed |= self.app.close_due_sweep_panes(now);
+        if self.app.next_sweep_close_deadline().is_some() {
+            // Swept panes close outside a request, so reconcile client views
+            // and geometry the same way a pane exit does.
+            let focus_before = self.shell_focus_targets();
+            let focused_tabs_before = self.focused_shell_tabs();
+            if self.app.close_due_sweep_panes(now) {
+                self.reconcile_client_shell_locations();
+                self.finish_shell_location_reconciliation(focus_before, &focused_tabs_before);
+                self.reapply_controlled_shell_tab_geometry(false);
+                changed = true;
+            }
+        }
         changed |= self.app.handle_tab_bar_status_tasks(now);
 
         if geometry_dirty {

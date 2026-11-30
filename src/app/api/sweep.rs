@@ -106,9 +106,9 @@ impl App {
         let Some(runtime) = self.lookup_runtime_sender(ws_idx, pane_id) else {
             return;
         };
-        // ponytail: one exit input for every agent; two Ctrl+C leave Claude
-        // Code, Codex and most agent TUIs from their prompt. Add a per-agent
-        // table when one needs another sequence; the grace close covers the rest.
+        // ponytail: one exit input for every agent; two Ctrl+C leave most
+        // agent TUIs from their prompt. Add a per-agent table when one needs
+        // another sequence; the grace close covers the rest.
         let keys = ["ctrl+c".to_string(), "ctrl+c".to_string()];
         let Ok(encoded) = super::super::api_helpers::encode_api_keys(runtime, &keys) else {
             return;
@@ -495,6 +495,10 @@ mod tests {
         assert_eq!(rx.try_recv().unwrap(), bytes::Bytes::from(vec![0x03]));
         assert_eq!(rx.try_recv().unwrap(), bytes::Bytes::from(vec![0x03]));
         assert!(pane_exists(&app, idle_pane), "agent gets time to exit");
+        let wake = app
+            .next_headless_loop_deadline_with_git_refresh(started, false, false)
+            .expect("server loop wakes for the pending close");
+        assert!(wake <= std::time::Instant::now() + std::time::Duration::from_secs(2));
 
         app.close_due_sweep_panes(started);
         assert!(
