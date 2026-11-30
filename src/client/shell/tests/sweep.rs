@@ -275,4 +275,30 @@ fn a_long_restore_plan_fits_the_screen_with_a_count_of_the_rest() {
     assert!(!text.contains("job-29"), "{text}");
     assert!(text.contains("+24 more"), "{text}");
     assert!(text.contains("confirm"), "{text}");
+
+    let small = frame_rows(&state.compose(106, 8).unwrap()).join("\n");
+    assert!(small.contains("+30 more"), "{small}");
+    assert!(small.contains("confirm"), "{small}");
+}
+
+#[test]
+fn a_restore_that_rebuilt_nothing_is_reported() {
+    let (mut state, _) = press_restore(Ok(restore_plan()));
+    let accepted = state.handle_input_bytes(b"\r");
+    let [ClientShellAction::Endpoint { request, .. }] = &accepted.actions[..] else {
+        panic!("one endpoint request");
+    };
+    let mut outcome = restore_plan();
+    if let ResponseResult::WorkspaceRestore { workspaces, .. } = &mut outcome {
+        workspaces[0].error = Some("the workspace could not be rebuilt".into());
+    }
+
+    state.handle_endpoint_result("boot-1", &request.id, Ok(outcome));
+
+    let text = frame_rows(&state.compose(106, 24).unwrap()).join("\n");
+    assert!(text.contains("1 workspace not restored"), "{text}");
+    assert!(
+        text.contains("api: the workspace could not be rebuilt"),
+        "{text}"
+    );
 }

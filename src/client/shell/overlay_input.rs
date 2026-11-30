@@ -1083,15 +1083,13 @@ impl ClientShellState {
         };
         outcome.repaint = true;
         let method = if let Some(method) = confirm.method {
-            if matches!(*method, crate::api::schema::Method::WorkspaceSweep(_)) {
-                self.push_endpoint_method_with_kind(
-                    *method,
-                    PendingEndpointKind::SweepRun,
-                    outcome,
-                );
-                return;
-            }
-            *method
+            let kind = match *method {
+                crate::api::schema::Method::WorkspaceSweep(_) => PendingEndpointKind::SweepRun,
+                crate::api::schema::Method::WorkspaceRestore(_) => PendingEndpointKind::RestoreRun,
+                _ => PendingEndpointKind::Generic,
+            };
+            self.push_endpoint_method_with_kind(*method, kind, outcome);
+            return;
         } else if let Some(target) = confirm.tab_target {
             if target.workspace.endpoint_id != self.active_endpoint_id
                 || !self.navigation_target_valid(&target.workspace)
@@ -1349,6 +1347,28 @@ impl ClientShellState {
             "workspace.sweep:skipped",
             format!("{} not swept", count(skipped.len(), "workspace")),
             skipped.join("; "),
+        );
+    }
+}
+
+impl ClientShellState {
+    /// Tells the user which workspaces a confirmed restore could not rebuild.
+    pub(super) fn report_restore_errors(
+        &mut self,
+        workspaces: &[crate::api::schema::WorkspaceRestoreEntry],
+    ) {
+        let failed: Vec<String> = workspaces
+            .iter()
+            .filter_map(|entry| Some(format!("{}: {}", entry.label, entry.error.as_ref()?)))
+            .collect();
+        if failed.is_empty() {
+            return;
+        }
+        self.push_endpoint_notice(
+            ClientEndpointNoticeKind::Rejected,
+            "workspace.restore:failed",
+            format!("{} not restored", count(failed.len(), "workspace")),
+            failed.join("; "),
         );
     }
 }

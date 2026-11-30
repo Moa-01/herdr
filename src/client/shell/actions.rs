@@ -892,6 +892,15 @@ impl ClientShellState {
                 }
                 return (true, Vec::new());
             }
+            PendingEndpointKind::RestoreRun => {
+                if let Ok(crate::api::schema::ResponseResult::WorkspaceRestore {
+                    workspaces, ..
+                }) = result
+                {
+                    self.report_restore_errors(&workspaces);
+                }
+                return (true, Vec::new());
+            }
             PendingEndpointKind::RestorePreview => {
                 match result {
                     Ok(crate::api::schema::ResponseResult::WorkspaceRestore {

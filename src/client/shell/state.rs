@@ -673,6 +673,8 @@ pub(super) enum PendingEndpointKind {
     /// A confirmed sweep; workspaces it left alone are reported.
     SweepRun,
     RestorePreview,
+    /// A confirmed restore; workspaces it could not rebuild are reported.
+    RestoreRun,
     OpenFile {
         path: std::path::PathBuf,
     },

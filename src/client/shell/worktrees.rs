@@ -542,6 +542,7 @@ impl ClientShellState {
                 | PendingEndpointKind::SweepPreview
                 | PendingEndpointKind::SweepRun
                 | PendingEndpointKind::RestorePreview
+                | PendingEndpointKind::RestoreRun
                 | PendingEndpointKind::CopyMotion { .. }
                 | PendingEndpointKind::CopySearch { .. },
                 Err(_),
