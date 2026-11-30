@@ -1083,6 +1083,14 @@ impl ClientShellState {
         };
         outcome.repaint = true;
         let method = if let Some(method) = confirm.method {
+            if matches!(*method, crate::api::schema::Method::WorkspaceSweep(_)) {
+                self.push_endpoint_method_with_kind(
+                    *method,
+                    PendingEndpointKind::SweepRun,
+                    outcome,
+                );
+                return;
+            }
             *method
         } else if let Some(target) = confirm.tab_target {
             if target.workspace.endpoint_id != self.active_endpoint_id
@@ -1236,13 +1244,6 @@ impl ClientShellState {
             );
             return;
         }
-        let count = |n: usize, noun: &str| {
-            if n == 1 {
-                format!("1 {noun}")
-            } else {
-                format!("{n} {noun}s")
-            }
-        };
         let panes = workspaces.iter().map(|entry| entry.panes.len()).sum();
         let agents = workspaces
             .iter()
@@ -1268,9 +1269,11 @@ impl ClientShellState {
                 detail: labels,
                 method: Some(Box::new(crate::api::schema::Method::WorkspaceSweep(
                     crate::api::schema::WorkspaceSweepParams {
-                        workspace_id: None,
-                        force: false,
-                        dry_run: false,
+                        plan: workspaces
+                            .iter()
+                            .map(crate::api::schema::WorkspaceSweepTarget::of)
+                            .collect(),
+                        ..Default::default()
                     },
                 ))),
             },
@@ -1310,10 +1313,7 @@ impl ClientShellState {
             })
             .collect::<Vec<_>>()
             .join("\n");
-        let panes = match entry.panes.len() {
-            1 => "1 pane".to_owned(),
-            n => format!("{n} panes"),
-        };
+        let panes = count(entry.panes.len(), "pane");
         self.overlay = Some(ClientShellOverlay::ConfirmClose(
             ClientConfirmCloseOverlay {
                 workspace_id: String::new(),
@@ -1330,5 +1330,34 @@ impl ClientShellState {
                 ))),
             },
         ));
+    }
+
+    /// Tells the user which workspaces a confirmed sweep left alone, and why.
+    pub(super) fn report_sweep_errors(
+        &mut self,
+        workspaces: &[crate::api::schema::WorkspaceSweepEntry],
+    ) {
+        let skipped: Vec<String> = workspaces
+            .iter()
+            .filter_map(|entry| Some(format!("{}: {}", entry.label, entry.error.as_ref()?)))
+            .collect();
+        if skipped.is_empty() {
+            return;
+        }
+        self.push_endpoint_notice(
+            ClientEndpointNoticeKind::Rejected,
+            "workspace.sweep:skipped",
+            format!("{} not swept", count(skipped.len(), "workspace")),
+            skipped.join("; "),
+        );
+    }
+}
+
+/// `n` and `noun`, plural unless `n` is 1.
+fn count(n: usize, noun: &str) -> String {
+    if n == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{n} {noun}s")
     }
 }

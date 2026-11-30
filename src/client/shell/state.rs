@@ -670,6 +670,8 @@ pub(super) enum PendingEndpointKind {
         target: super::link_hover::LinkHoverTarget,
     },
     SweepPreview,
+    /// A confirmed sweep; workspaces it left alone are reported.
+    SweepRun,
     RestorePreview,
     OpenFile {
         path: std::path::PathBuf,

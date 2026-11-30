@@ -11,7 +11,7 @@ use crate::api::schema::{
 };
 use crate::app::App;
 use crate::layout::PaneId;
-use crate::persist::{DirectionSnapshot, LayoutSnapshot, PaneSnapshot, WorkspaceSnapshot};
+use crate::persist::{LayoutSnapshot, PaneSnapshot, SnapshotPaneRef, WorkspaceSnapshot};
 use crate::workspace::Tab;
 
 use super::responses::{encode_error, encode_success};
@@ -22,8 +22,10 @@ struct PlannedRestore {
     /// Closed panes only; `layouts` keeps each tab's whole recorded tree.
     snapshot: WorkspaceSnapshot,
     layouts: Vec<LayoutSnapshot>,
-    /// (tab index, snapshot pane id) of each pane in `entry.panes`.
-    sources: Vec<(usize, u32)>,
+    /// Where each pane of `entry.panes` is in `snapshot`.
+    sources: Vec<SnapshotPaneRef>,
+    /// The fresh pane a rebuild replaces.
+    kept_pane: Option<PaneId>,
     entry: WorkspaceRestoreEntry,
 }
 
@@ -93,31 +95,27 @@ impl App {
 
     fn plan_workspace_restore(&self, dir: &Path, ws_idx: usize) -> Option<PlannedRestore> {
         let workspace_id = self.public_workspace_id(ws_idx);
-        let mut snapshot = crate::persist::load_sweep_snapshot(dir, &workspace_id)?.workspace;
+        let stored = crate::persist::load_sweep_snapshot(dir, &workspace_id)?;
+        let mut snapshot = stored.workspace;
         let full_sweep = snapshot
             .tabs
             .iter()
-            .all(|tab| crate::persist::layout_panes(&tab.layout).len() == tab.panes.len());
+            .all(|tab| tab.layout.pane_ids().len() == tab.panes.len());
         let layouts = snapshot.tabs.iter().map(|tab| tab.layout.clone()).collect();
         crate::persist::keep_closed_panes(&mut snapshot);
-        let ws = self.state.workspaces.get(ws_idx)?;
-        // Only the pane a full sweep kept is left: rebuild the original tabs around it.
-        let mode = match ws.tabs.as_slice() {
-            [tab]
-                if full_sweep
-                    && tab.layout.pane_ids().len() == 1
-                    && !self.pane_holds_agent(tab.root_pane) =>
-            {
-                WorkspaceRestoreMode::Rebuild
-            }
-            _ => WorkspaceRestoreMode::Append,
-        };
+        let kept_pane = stored
+            .kept_pane
+            .filter(|_| full_sweep)
+            .and_then(|number| self.untouched_kept_pane(ws_idx, number));
         let mut sources = Vec::new();
         let mut panes = Vec::new();
         for (tab_idx, tab) in snapshot.tabs.iter().enumerate() {
-            for raw in crate::persist::layout_panes(&tab.layout) {
+            for raw in tab.layout.pane_ids() {
                 if let Some(pane) = tab.panes.get(&raw) {
-                    sources.push((tab_idx, raw));
+                    sources.push(SnapshotPaneRef {
+                        tab: tab_idx,
+                        pane: raw,
+                    });
                     panes.push(planned_pane(pane));
                 }
             }
@@ -127,19 +125,43 @@ impl App {
             snapshot,
             layouts,
             sources,
+            kept_pane,
             entry: WorkspaceRestoreEntry {
                 workspace_id,
                 label: self.workspace_info(ws_idx).label,
-                mode,
+                mode: if kept_pane.is_some() {
+                    WorkspaceRestoreMode::Rebuild
+                } else {
+                    WorkspaceRestoreMode::Append
+                },
                 panes,
+                error: None,
             },
         })
     }
 
+    /// The fresh pane a full sweep kept (public number `number`), when the
+    /// workspace is still nothing but that pane, idle at its shell prompt.
+    fn untouched_kept_pane(&self, ws_idx: usize, number: usize) -> Option<PaneId> {
+        let ws = self.state.workspaces.get(ws_idx)?;
+        let [tab] = ws.tabs.as_slice() else {
+            return None;
+        };
+        let [pane] = tab.layout.pane_ids()[..] else {
+            return None;
+        };
+        (ws.public_pane_number(pane) == Some(number)
+            && !self.pane_holds_agent(pane)
+            && self.pane_foreground_command(ws_idx, pane).is_none())
+        .then_some(pane)
+    }
+
     /// Rebuilds one planned workspace. The snapshot is deleted once the
-    /// attempt is made; panes that fail show their error and command.
+    /// rebuild produced the workspace's tabs, even when some panes failed;
+    /// those show their error and command. When nothing could be rebuilt the
+    /// snapshot stays and the entry carries the error.
     fn execute_workspace_restore(&mut self, dir: &Path, planned: &mut PlannedRestore) {
-        let notes: HashMap<(usize, u32), String> = planned
+        let notes: HashMap<SnapshotPaneRef, String> = planned
             .sources
             .iter()
             .zip(&planned.entry.panes)
@@ -151,22 +173,27 @@ impl App {
             &notes,
             rows,
             cols,
-            self.state.pane_scrollback_limit_bytes,
-            crate::pane::PaneShellConfig::new(&self.state.default_shell, self.state.shell_mode),
-            self.event_tx.clone(),
-            self.render_notify.clone(),
-            self.render_dirty.clone(),
+            crate::persist::RestoreRuntimeContext {
+                scrollback_limit_bytes: self.state.pane_scrollback_limit_bytes,
+                shell_config: crate::pane::PaneShellConfig::new(
+                    &self.state.default_shell,
+                    self.state.shell_mode,
+                ),
+                resume_agents_on_restore: true,
+                events: self.event_tx.clone(),
+                render_notify: self.render_notify.clone(),
+                render_dirty: self.render_dirty.clone(),
+            },
         );
+        let Some((mut workspace, terminals, runtimes)) = restored else {
+            planned.entry.error =
+                Some("the workspace could not be rebuilt; its snapshot was kept".into());
+            return;
+        };
         if let Err(err) = crate::persist::delete_sweep_snapshot(dir, &planned.entry.workspace_id) {
             tracing::warn!(workspace_id = %planned.entry.workspace_id, err = %err,
                 "restore could not delete the sweep snapshot");
         }
-        let Some((mut workspace, terminals, runtimes)) = restored else {
-            for pane in &mut planned.entry.panes {
-                pane.error = Some("the pane could not be rebuilt".into());
-            }
-            return;
-        };
         // Restored panes keep their public numbers; find each one by it.
         let by_number: HashMap<usize, PaneId> = workspace
             .public_pane_numbers
@@ -176,8 +203,8 @@ impl App {
         let new_ids: Vec<Option<PaneId>> = planned
             .sources
             .iter()
-            .map(|(_, raw)| {
-                let number = planned.snapshot.public_pane_numbers.get(raw)?;
+            .map(|source| {
+                let number = planned.snapshot.public_pane_numbers.get(&source.pane)?;
                 by_number.get(number).copied()
             })
             .collect();
@@ -215,10 +242,7 @@ impl App {
             WorkspaceRestoreMode::Append => ws.tabs.len(),
         };
         let tabs = ws.adopt_restored_tabs(workspace, at);
-        if planned.entry.mode == WorkspaceRestoreMode::Rebuild {
-            ws.switch_tab(at + active);
-        }
-        for tab_idx in tabs {
+        for tab_idx in tabs.clone() {
             for pane_id in self.state.workspaces[ws_idx].tabs[tab_idx]
                 .layout
                 .pane_ids()
@@ -226,6 +250,11 @@ impl App {
                 self.state.remove_alias_shadowed_by_new_pane(pane_id);
             }
             self.emit_tab_created_events(ws_idx, tab_idx);
+        }
+        if let (Some(kept), false) = (planned.kept_pane, tabs.is_empty()) {
+            // The original tabs replace the fresh pane the sweep left.
+            self.close_sweep_pane(kept);
+            self.state.workspaces[ws_idx].switch_tab(tabs.start + active);
         }
         for (pane, new_id) in planned.entry.panes.iter_mut().zip(new_ids) {
             let Some(new_id) = new_id else {
@@ -249,11 +278,7 @@ impl App {
         tab: &mut Tab,
     ) -> Option<(usize, Vec<PaneId>)> {
         let snap = &planned.snapshot;
-        let raw_of: HashMap<usize, u32> = snap
-            .public_pane_numbers
-            .iter()
-            .map(|(raw, number)| (*number, *raw))
-            .collect();
+        let raw_of = snap.raw_pane_ids_by_number();
         let restored: HashMap<u32, PaneId> = tab
             .layout
             .pane_ids()
@@ -266,7 +291,7 @@ impl App {
             .and_then(|raw| snap.tabs.iter().position(|t| t.panes.contains_key(raw)));
         let snap_idx = snap_idx.filter(|_| restored.len() == tab.layout.pane_count())?;
         let layout = &planned.layouts[snap_idx];
-        let leaves = crate::persist::layout_panes(layout);
+        let leaves = layout.pane_ids();
         let ws = &mut self.state.workspaces[planned.ws_idx];
         let stayed = |live_tab: &Tab| -> HashMap<u32, PaneId> {
             live_tab
@@ -302,15 +327,11 @@ impl App {
                 .iter()
                 .filter_map(|id| open.get(id).copied())
                 .collect();
-            let direction = match at.direction {
-                DirectionSnapshot::Horizontal => ratatui::layout::Direction::Horizontal,
-                DirectionSnapshot::Vertical => ratatui::layout::Direction::Vertical,
-            };
             let live_tab = &mut ws.tabs[target];
             live_tab.layout.insert_pane_beside(
                 &anchors,
                 pane_id,
-                direction,
+                at.direction.into(),
                 at.ratio,
                 at.pane_first,
             );
@@ -367,7 +388,7 @@ fn planned_pane(pane: &PaneSnapshot) -> WorkspaceRestorePane {
     let (kind, argv, note) = if let Some(plan) = crate::persist::sweep_pane_resume_plan(pane) {
         (WorkspaceRestorePaneKind::AgentResume, Some(plan.argv), None)
     } else if let Some(agent) = &pane.swept_agent {
-        // ponytail: an agent typed into a shell has no recorded argv; its label
+        // An agent typed into a shell has no recorded argv; its label
         // is its command for the bundled agents.
         let argv = pane
             .launch_argv
@@ -623,7 +644,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn restore_rebuilds_an_untouched_workspace_around_its_fresh_pane() {
+    async fn restore_rebuilds_an_untouched_workspace_exactly_in_place_of_its_fresh_pane() {
         let Swept {
             mut app,
             workspace_id,
@@ -631,6 +652,7 @@ mod tests {
             ..
         } = swept();
         app.state.view.terminal_area = ratatui::layout::Rect::new(0, 0, 100, 30);
+        let fresh = app.state.workspaces[1].tabs[0].root_pane;
         let (_, plan) = restore(&mut app, of(&workspace_id, true)).unwrap();
 
         let (dry, done) = restore(&mut app, of(&workspace_id, false)).unwrap();
@@ -644,9 +666,10 @@ mod tests {
         let ws_idx = app.parse_workspace_id(&workspace_id).unwrap();
         assert_eq!(
             tab_names(&app, ws_idx),
-            vec![Some("work".into()), Some("second".into()), None],
-            "original tabs in order, fresh tab kept"
+            vec![Some("work".into()), Some("second".into())],
+            "original tabs in order, fresh tab gone"
         );
+        assert!(app.find_pane(fresh).is_none(), "fresh pane closed");
         let ws = &app.state.workspaces[ws_idx];
         assert_eq!(ws.tabs[ws.active_tab].custom_name, active_tab_name);
         let resumed = restored_pane(&app, ws_idx, &done[0].panes[0]);
@@ -715,6 +738,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn restore_appends_when_the_one_pane_left_is_not_the_kept_fresh_pane() {
+        let Swept {
+            mut app,
+            workspace_id,
+            ..
+        } = swept();
+        let ws_idx = app.parse_workspace_id(&workspace_id).unwrap();
+        let fresh = app.state.workspaces[ws_idx].tabs[0].root_pane;
+        app.handle_tab_create(
+            "tab".into(),
+            TabCreateParams {
+                workspace_id: Some(workspace_id.clone()),
+                cwd: None,
+                focus: false,
+                label: Some("new".into()),
+                env: Default::default(),
+            },
+        );
+        app.close_sweep_pane(fresh);
+        assert_eq!(tab_names(&app, ws_idx), vec![Some("new".into())]);
+
+        let (_, done) = restore(&mut app, of(&workspace_id, false)).unwrap();
+
+        assert_eq!(done[0].mode, WorkspaceRestoreMode::Append);
+        assert_eq!(
+            tab_names(&app, ws_idx),
+            vec![
+                Some("new".into()),
+                Some("work".into()),
+                Some("second".into())
+            ]
+        );
+        super::super::test_support::shutdown_test_runtimes(&mut app);
+    }
+
+    #[tokio::test]
+    async fn a_restore_that_rebuilds_nothing_keeps_the_snapshot_and_says_why() {
+        let Swept {
+            mut app,
+            workspace_id,
+            ..
+        } = swept();
+        edit_snapshot(&app, &workspace_id, |ws| {
+            ws.tabs.clear();
+            ws.public_tab_numbers.clear();
+        });
+        let ws_idx = app.parse_workspace_id(&workspace_id).unwrap();
+        let fresh = app.state.workspaces[ws_idx].tabs[0].root_pane;
+
+        let (_, done) = restore(&mut app, of(&workspace_id, false)).unwrap();
+
+        assert!(done[0].error.is_some(), "{done:?}");
+        assert!(crate::persist::load_sweep_snapshot(&dir(&app), &workspace_id).is_some());
+        assert_eq!(tab_names(&app, ws_idx), vec![None]);
+        assert!(app.find_pane(fresh).is_some(), "fresh pane untouched");
+        super::super::test_support::shutdown_test_runtimes(&mut app);
+    }
+
+    #[tokio::test]
     async fn a_pane_that_fails_shows_its_error_and_command_and_the_rest_restores() {
         let Swept {
             mut app,
@@ -741,7 +823,7 @@ mod tests {
         assert!(shown.contains(failed.error.as_deref().unwrap()), "{shown}");
         assert!(shown.contains("claude"), "{shown}");
         assert!(done[0].panes[..2].iter().all(|pane| pane.error.is_none()));
-        assert_eq!(tab_names(&app, ws_idx).len(), 3);
+        assert_eq!(tab_names(&app, ws_idx).len(), 2);
         assert!(crate::persist::load_sweep_snapshot(&dir(&app), &workspace_id).is_none());
         super::super::test_support::shutdown_test_runtimes(&mut app);
     }

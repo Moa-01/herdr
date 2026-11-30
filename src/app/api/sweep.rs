@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 
 use crate::api::schema::{
-    AgentStatus, PaneTarget, ResponseResult, SuccessResponse, TabCreateParams, WorkspaceSweepEntry,
-    WorkspaceSweepKind, WorkspaceSweepParams,
+    AgentStatus, PaneTarget, ResponseResult, WorkspaceSweepEntry, WorkspaceSweepKind,
+    WorkspaceSweepParams, WorkspaceSweepTarget,
 };
 use crate::app::App;
 use crate::layout::PaneId;
@@ -20,9 +20,16 @@ const SWEEP_EXIT_GRACE: Duration = Duration::from_secs(2);
 /// One workspace the sweep will change, with the internal ids it acts on.
 struct PlannedSweep {
     ws_idx: usize,
-    /// Panes to close, each flagged when it holds an agent.
-    close: Vec<(PaneId, bool)>,
+    close: Vec<ClosingPane>,
     entry: WorkspaceSweepEntry,
+}
+
+/// A pane a planned sweep closes.
+#[derive(Clone, Copy)]
+struct ClosingPane {
+    pane_id: PaneId,
+    /// Agent panes get time to exit before they close.
+    holds_agent: bool,
 }
 
 impl App {
@@ -31,6 +38,13 @@ impl App {
         id: String,
         params: WorkspaceSweepParams,
     ) -> String {
+        let Some(dir) = self.sweep_snapshot_dir.clone() else {
+            return encode_error(
+                id,
+                "snapshot_unavailable",
+                "sweep needs session persistence to save its snapshots; nothing was swept",
+            );
+        };
         let only = match params.workspace_id.as_deref() {
             Some(workspace_id) => match self
                 .parse_workspace_id(workspace_id)
@@ -47,95 +61,158 @@ impl App {
             },
             None => None,
         };
-        let mut plan = self.plan_sweep(only, params.force);
-        if !params.dry_run {
-            plan.retain_mut(|planned| self.execute_workspace_sweep(&id, planned));
-        }
+        let plan = if params.plan.is_empty() {
+            self.plan_sweep(only, params.force)
+                .into_iter()
+                .map(Ok)
+                .collect()
+        } else {
+            self.recheck_sweep_plan(&params.plan, params.force)
+        };
+        let workspaces = plan
+            .into_iter()
+            .map(|planned| match planned {
+                Ok(mut planned) => {
+                    if !params.dry_run {
+                        if let Err(error) = self.execute_workspace_sweep(&dir, &mut planned) {
+                            tracing::warn!(workspace_id = %planned.entry.workspace_id,
+                                error = %error, "sweep left a workspace untouched");
+                            planned.entry.error = Some(error);
+                        }
+                    }
+                    planned.entry
+                }
+                Err(skipped) => *skipped,
+            })
+            .collect();
         encode_success(
             id,
             ResponseResult::WorkspaceSweep {
                 dry_run: params.dry_run,
-                workspaces: plan.into_iter().map(|planned| planned.entry).collect(),
+                workspaces,
             },
         )
     }
 
-    /// Carries out one planned workspace sweep. Returns false when nothing was
-    /// changed because the fresh pane of a full sweep could not be opened.
-    fn execute_workspace_sweep(&mut self, id: &str, planned: &mut PlannedSweep) -> bool {
+    /// Plans each confirmed workspace again; one whose plan is no longer the
+    /// confirmed one comes back as an entry with an error and is left alone.
+    fn recheck_sweep_plan(
+        &self,
+        confirmed: &[WorkspaceSweepTarget],
+        force: bool,
+    ) -> Vec<Result<PlannedSweep, Box<WorkspaceSweepEntry>>> {
+        confirmed
+            .iter()
+            .map(|target| {
+                let ws_idx = self
+                    .parse_workspace_id(&target.workspace_id)
+                    .filter(|index| self.state.workspaces.get(*index).is_some());
+                let planned = ws_idx
+                    .filter(|ws_idx| self.state.active != Some(*ws_idx))
+                    .and_then(|ws_idx| self.plan_workspace_sweep(ws_idx, force));
+                let unchanged = |planned: &PlannedSweep| {
+                    let mut now = WorkspaceSweepTarget::of(&planned.entry);
+                    let mut then = target.clone();
+                    now.pane_ids.sort();
+                    then.pane_ids.sort();
+                    now == then
+                };
+                let error = Some("changed since it was planned; nothing was closed".to_string());
+                match planned {
+                    Some(planned) if unchanged(&planned) => Ok(planned),
+                    Some(planned) => Err(Box::new(WorkspaceSweepEntry {
+                        error,
+                        ..planned.entry
+                    })),
+                    None => Err(Box::new(WorkspaceSweepEntry {
+                        workspace_id: target.workspace_id.clone(),
+                        label: ws_idx.map_or_else(
+                            || target.workspace_id.clone(),
+                            |ws_idx| self.workspace_info(ws_idx).label,
+                        ),
+                        kind: target.kind,
+                        panes: Vec::new(),
+                        fresh_pane_cwd: None,
+                        fresh_pane_id: None,
+                        error,
+                    })),
+                }
+            })
+            .collect()
+    }
+
+    /// Carries out one planned workspace sweep: saves its snapshot, opens the
+    /// fresh pane of a full sweep, then closes the planned panes. On an error
+    /// nothing in the workspace has changed.
+    fn execute_workspace_sweep(
+        &mut self,
+        dir: &std::path::Path,
+        planned: &mut PlannedSweep,
+    ) -> Result<(), String> {
+        let workspace_id = planned.entry.workspace_id.clone();
         // Capture before the fresh pane exists and before any agent is told to exit.
-        let snapshot = self
-            .sweep_snapshot_dir
-            .is_some()
-            .then(|| self.capture_sweep_snapshot(planned));
+        let snapshot = self.capture_sweep_snapshot(planned);
+        let replaced = crate::persist::merge_sweep_snapshot(dir, &workspace_id, snapshot)
+            .map_err(|err| format!("could not save its snapshot ({err}); nothing was closed"))?;
         if planned.entry.kind == WorkspaceSweepKind::Full {
             // Open the fresh pane first so the workspace never becomes empty.
-            let response = self.handle_tab_create(
-                format!("{id}:fresh_pane"),
-                TabCreateParams {
-                    workspace_id: Some(planned.entry.workspace_id.clone()),
-                    cwd: planned.entry.fresh_pane_cwd.clone(),
-                    focus: false,
-                    label: None,
-                    env: Default::default(),
-                },
-            );
-            match serde_json::from_str::<SuccessResponse>(&response) {
-                Ok(SuccessResponse {
-                    result: ResponseResult::TabCreated { root_pane, .. },
-                    ..
-                }) => planned.entry.fresh_pane_id = Some(root_pane.pane_id),
-                _ => {
-                    tracing::warn!(
-                        workspace_id = %planned.entry.workspace_id,
-                        response = %response,
-                        "sweep could not open the fresh pane; leaving workspace untouched"
-                    );
-                    return false;
+            let cwd = planned
+                .entry
+                .fresh_pane_cwd
+                .as_ref()
+                .map(std::path::PathBuf::from);
+            let tab_idx = match self.open_shell_tab(planned.ws_idx, cwd, Vec::new()) {
+                Ok(tab_idx) => tab_idx,
+                Err(err) => {
+                    if let Err(revert) =
+                        crate::persist::revert_sweep_snapshot(dir, &workspace_id, replaced)
+                    {
+                        tracing::warn!(workspace_id = %workspace_id, err = %revert,
+                            "sweep could not put back the snapshot it replaced");
+                    }
+                    return Err(format!(
+                        "could not open the fresh pane ({err}); nothing was closed"
+                    ));
                 }
-            }
-        }
-        if let (Some(dir), Some(snapshot)) = (&self.sweep_snapshot_dir, snapshot) {
-            if let Err(err) =
-                crate::persist::merge_sweep_snapshot(dir, &planned.entry.workspace_id, snapshot)
+            };
+            self.schedule_session_save();
+            self.emit_tab_created_events(planned.ws_idx, tab_idx);
+            let fresh = self.state.workspaces[planned.ws_idx].tabs[tab_idx].root_pane;
+            planned.entry.fresh_pane_id = self.public_pane_id(planned.ws_idx, fresh);
+            let number = self.state.workspaces[planned.ws_idx].public_pane_number(fresh);
+            if let Some(Err(err)) =
+                number.map(|number| crate::persist::record_kept_pane(dir, &workspace_id, number))
             {
-                // ponytail: a full sweep keeps its fresh tab here; nothing is closed.
-                tracing::warn!(
-                    workspace_id = %planned.entry.workspace_id,
-                    err = %err,
-                    "sweep could not save its snapshot; leaving panes open"
-                );
-                return false;
+                // Restore then adds the tabs after the fresh one instead of replacing it.
+                tracing::warn!(workspace_id = %workspace_id, err = %err,
+                    "sweep could not record its fresh pane");
             }
         }
         let deadline = Instant::now() + SWEEP_EXIT_GRACE;
-        for (pane_id, is_agent) in planned.close.clone() {
-            if is_agent {
-                self.send_sweep_exit_input(planned.ws_idx, pane_id);
-                self.pending_sweep_closes.push((pane_id, deadline));
+        for pane in planned.close.clone() {
+            if pane.holds_agent {
+                self.send_sweep_exit_input(planned.ws_idx, pane.pane_id);
+                self.pending_sweep_closes.push((pane.pane_id, deadline));
             } else {
-                self.close_sweep_pane(pane_id);
+                self.close_sweep_pane(pane.pane_id);
             }
         }
-        true
+        Ok(())
     }
 
     fn capture_sweep_snapshot(&self, planned: &PlannedSweep) -> crate::persist::SweepSnapshot {
         let closing: Vec<_> = planned
             .close
             .iter()
-            .map(|(pane_id, is_agent)| {
-                if *is_agent {
-                    let agent = self
-                        .find_pane(*pane_id)
-                        .and_then(|(_, pane)| self.state.terminals.get(&pane.attached_terminal_id))
-                        .and_then(|terminal| terminal.effective_agent_label())
-                        .map(str::to_string);
-                    (*pane_id, None, agent)
-                } else {
-                    let command = self.pane_foreground_command(planned.ws_idx, *pane_id);
-                    (*pane_id, command, None)
-                }
+            .map(|pane| crate::persist::SweptPane {
+                pane_id: pane.pane_id,
+                command: (!pane.holds_agent)
+                    .then(|| self.pane_foreground_command(planned.ws_idx, pane.pane_id))
+                    .flatten(),
+                agent: pane
+                    .holds_agent
+                    .then(|| self.pane_agent_label(pane.pane_id).map(str::to_string))
+                    .flatten(),
             })
             .collect();
         crate::persist::capture_sweep(
@@ -146,7 +223,11 @@ impl App {
         )
     }
 
-    fn pane_foreground_command(&self, ws_idx: usize, pane_id: PaneId) -> Option<Vec<String>> {
+    pub(super) fn pane_foreground_command(
+        &self,
+        ws_idx: usize,
+        pane_id: PaneId,
+    ) -> Option<Vec<String>> {
         let shell = self.lookup_runtime_sender(ws_idx, pane_id)?.child_pid()?;
         foreground_command(shell, crate::detect::foreground_job(shell)?)
     }
@@ -155,7 +236,7 @@ impl App {
         let Some(runtime) = self.lookup_runtime_sender(ws_idx, pane_id) else {
             return;
         };
-        // ponytail: one exit input for every agent; two Ctrl+C leave most
+        // One exit input for every agent; two Ctrl+C leave most
         // agent TUIs from their prompt. Add a per-agent table when one needs
         // another sequence; the grace close covers the rest.
         let keys = ["ctrl+c".to_string(), "ctrl+c".to_string()];
@@ -172,7 +253,7 @@ impl App {
 
     /// Closes a swept pane through the regular pane close path, unless it is
     /// gone already or closing it would close its workspace.
-    fn close_sweep_pane(&mut self, pane_id: PaneId) {
+    pub(super) fn close_sweep_pane(&mut self, pane_id: PaneId) {
         let Some((ws_idx, _)) = self.find_pane(pane_id) else {
             return;
         };
@@ -192,10 +273,14 @@ impl App {
         }
     }
 
-    pub(super) fn pane_holds_agent(&self, pane_id: PaneId) -> bool {
+    fn pane_agent_label(&self, pane_id: PaneId) -> Option<&str> {
         self.find_pane(pane_id)
             .and_then(|(_, pane)| self.state.terminals.get(&pane.attached_terminal_id))
-            .is_some_and(|terminal| terminal.effective_agent_label().is_some())
+            .and_then(|terminal| terminal.effective_agent_label())
+    }
+
+    pub(super) fn pane_holds_agent(&self, pane_id: PaneId) -> bool {
+        self.pane_agent_label(pane_id).is_some()
     }
 
     /// Closes swept agent panes whose agent has left or whose grace period
@@ -256,7 +341,10 @@ impl App {
             ws_idx,
             close: closing
                 .iter()
-                .map(|(pane_id, info)| (*pane_id, info.agent.is_some()))
+                .map(|(pane_id, info)| ClosingPane {
+                    pane_id: *pane_id,
+                    holds_agent: info.agent.is_some(),
+                })
                 .collect(),
             entry: WorkspaceSweepEntry {
                 workspace_id: self.public_workspace_id(ws_idx),
@@ -272,6 +360,7 @@ impl App {
                     .flatten()
                     .map(|cwd| cwd.display().to_string()),
                 fresh_pane_id: None,
+                error: None,
             },
         })
     }
@@ -292,6 +381,7 @@ fn foreground_command(shell_pid: u32, job: crate::platform::ForegroundJob) -> Op
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::schema::SuccessResponse;
     use crate::app::Mode;
     use crate::config::Config;
     use crate::detect::{Agent, AgentState};
@@ -313,6 +403,7 @@ mod tests {
         app.state.active = Some(0);
         app.state.selected = 0;
         app.state.mode = Mode::Terminal;
+        snapshot_dir(&mut app, "default");
         app
     }
 
@@ -734,10 +825,17 @@ mod tests {
         sweep(&mut app, dry_run());
         assert!(crate::persist::load_sweep_snapshot(&dir, &workspace_id).is_none());
 
-        sweep(&mut app, real_run());
+        let (_, done) = sweep(&mut app, real_run());
 
         let snapshot =
             crate::persist::load_sweep_snapshot(&dir, &workspace_id).expect("snapshot saved");
+        let fresh_number = done[0]
+            .fresh_pane_id
+            .as_deref()
+            .and_then(|fresh| app.parse_pane_id(fresh))
+            .and_then(|(ws_idx, pane)| app.state.workspaces[ws_idx].public_pane_number(pane));
+        assert!(fresh_number.is_some());
+        assert_eq!(snapshot.kept_pane, fresh_number, "fresh pane recorded");
         let ws = &snapshot.workspace;
         assert_eq!(ws.public_tab_numbers, tab_numbers, "fresh tab left out");
         assert_eq!(ws.tabs[0].custom_name.as_deref(), Some("work"));
@@ -771,8 +869,7 @@ mod tests {
         let ws = &snapshot.workspace;
         assert_eq!(ws.public_tab_numbers, vec![tab_number]);
         assert_eq!(closed_raw_ids(&ws.tabs[0]), raw_ids(&[idle_pane]));
-        let mut leaves = Vec::new();
-        collect_leaves(&ws.tabs[0].layout, &mut leaves);
+        let mut leaves = ws.tabs[0].layout.pane_ids();
         leaves.sort();
         assert_eq!(
             leaves,
@@ -794,26 +891,117 @@ mod tests {
     }
 
     #[test]
-    fn sweep_that_cannot_save_its_snapshot_closes_nothing() {
+    fn sweep_that_cannot_save_its_snapshot_reports_it_and_closes_nothing() {
         let (mut app, _working, idle_pane, _shell) = with_working_agent();
         let blocked = snapshot_dir(&mut app, "blocked");
         std::fs::write(&blocked, "not a directory").unwrap();
 
         let (_, done) = sweep(&mut app, real_run());
 
-        assert!(done.is_empty(), "{done:?}");
+        assert_eq!(done.len(), 1, "{done:?}");
+        assert!(done[0].error.is_some(), "{done:?}");
         assert!(app.next_sweep_close_deadline().is_none());
         assert!(pane_exists(&app, idle_pane));
     }
 
-    fn collect_leaves(layout: &crate::persist::LayoutSnapshot, out: &mut Vec<u32>) {
-        match layout {
-            crate::persist::LayoutSnapshot::Pane(id) => out.push(*id),
-            crate::persist::LayoutSnapshot::Split { first, second, .. } => {
-                collect_leaves(first, out);
-                collect_leaves(second, out);
-            }
+    #[test]
+    fn full_sweep_over_an_unreadable_snapshot_opens_no_fresh_tab_and_keeps_the_file() {
+        let mut app = current_and_idle();
+        let dir = snapshot_dir(&mut app, "unreadable");
+        let workspace_id = app.public_workspace_id(1);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(format!("sweep-{workspace_id}.json"));
+        std::fs::write(&file, "{ not json").unwrap();
+        let panes = app.state.workspaces[1].tabs[0].layout.pane_ids();
+
+        let (_, done) = sweep(&mut app, real_run());
+
+        assert_eq!(done[0].kind, WorkspaceSweepKind::Full);
+        assert!(done[0].error.is_some(), "{done:?}");
+        assert_eq!(done[0].fresh_pane_id, None);
+        assert_eq!(app.state.workspaces[1].tabs.len(), 1, "no fresh tab");
+        assert!(panes.iter().all(|pane| pane_exists(&app, *pane)));
+        assert!(app.next_sweep_close_deadline().is_none());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ not json");
+    }
+
+    #[tokio::test]
+    async fn full_sweep_whose_fresh_pane_cannot_open_takes_its_snapshot_back() {
+        let mut app = current_and_idle();
+        app.state.default_shell = "/nonexistent/herdr-sweep-shell".into();
+        app.state.shell_mode = crate::config::ShellModeConfig::NonLogin;
+        let dir = snapshot_dir(&mut app, "no-fresh");
+        let workspace_id = app.public_workspace_id(1);
+
+        let (_, done) = sweep(&mut app, real_run());
+
+        assert!(done[0].error.is_some(), "{done:?}");
+        assert_eq!(app.state.workspaces[1].tabs.len(), 1, "no fresh tab");
+        assert!(app.next_sweep_close_deadline().is_none());
+        assert!(crate::persist::load_sweep_snapshot(&dir, &workspace_id).is_none());
+        shutdown_test_runtimes_in(&mut app);
+    }
+
+    #[test]
+    fn sweep_without_session_persistence_refuses_and_closes_nothing() {
+        let (mut app, _working, idle_pane, _shell) = with_working_agent();
+        app.sweep_snapshot_dir = None;
+
+        for params in [dry_run(), real_run()] {
+            let response = app.handle_workspace_sweep("req".into(), params);
+            assert!(response.contains("snapshot_unavailable"), "{response}");
         }
+        assert!(pane_exists(&app, idle_pane));
+        assert!(app.next_sweep_close_deadline().is_none());
+    }
+
+    fn confirm(planned: &[WorkspaceSweepEntry]) -> WorkspaceSweepParams {
+        WorkspaceSweepParams {
+            plan: planned.iter().map(WorkspaceSweepTarget::of).collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_confirmed_plan_sweeps_only_the_workspaces_it_shows() {
+        let (mut app, _working, idle_pane, _shell) = with_working_agent();
+        let (_, planned) = sweep(&mut app, dry_run());
+        let mut late = Workspace::test_new("late");
+        late.test_split(Direction::Horizontal);
+        app.state.workspaces.push(late);
+        app.state.ensure_test_terminals();
+        let late_root = root(&app, 2);
+        set_agent(&mut app, 2, late_root, AgentState::Idle);
+
+        let (_, done) = sweep(&mut app, confirm(&planned));
+
+        assert_eq!(plan_summary(&done), plan_summary(&planned));
+        assert!(done[0].error.is_none(), "{done:?}");
+        assert_eq!(app.pending_sweep_closes.len(), 1);
+        assert_eq!(app.pending_sweep_closes[0].0, idle_pane);
+        assert!(app.state.workspaces[2]
+            .tabs
+            .iter()
+            .flat_map(|tab| tab.layout.pane_ids())
+            .all(|pane| pane_exists(&app, pane)));
+    }
+
+    #[test]
+    fn a_confirmed_workspace_whose_plan_changed_is_skipped_with_an_error() {
+        let (mut app, working, idle_pane, shell) = with_working_agent();
+        let (_, planned) = sweep(&mut app, dry_run());
+        assert_eq!(planned[0].kind, WorkspaceSweepKind::Partial);
+        set_agent(&mut app, 1, working, AgentState::Idle);
+
+        let (_, done) = sweep(&mut app, confirm(&planned));
+
+        assert_eq!(done.len(), 1);
+        assert!(done[0].error.is_some(), "{done:?}");
+        assert!(app.next_sweep_close_deadline().is_none());
+        for pane in [working, idle_pane, shell] {
+            assert!(pane_exists(&app, pane));
+        }
+        assert_eq!(app.state.workspaces[1].tabs.len(), 1);
     }
 
     fn shutdown_test_runtimes_in(app: &mut App) {

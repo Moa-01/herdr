@@ -307,7 +307,7 @@ mod tests {
         );
         assert_eq!(
             actual.remove("workspace.sweep").as_deref(),
-            Some("a643e796058eca5e5e3005c219f2279901f232b3d7ca67a847e84eb6b9935067")
+            Some("12d150014e532fe47278c40ae6f63aa8c70cf546b16673d0e1174e9bdbae495b")
         );
         assert_eq!(
             actual.remove("workspace.restore").as_deref(),

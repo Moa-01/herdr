@@ -16,14 +16,17 @@ pub use self::restore::restore;
 pub(crate) use self::restore::restored_worktree_space_membership;
 #[cfg(unix)]
 pub use self::restore::{handoff_pane_aliases, restore_handoff};
-pub(crate) use self::restore::{restore_sweep_workspace, sweep_pane_resume_plan};
+pub(crate) use self::restore::{
+    restore_sweep_workspace, sweep_pane_resume_plan, RestoreRuntimeContext,
+};
 pub(crate) use self::snapshot::PaneSnapshot;
 pub use self::snapshot::{
-    capture, capture_history, DirectionSnapshot, LayoutSnapshot, SessionHistorySnapshot,
-    SessionSnapshot, TabSnapshot, WorkspaceSnapshot,
+    capture, capture_history, LayoutSnapshot, SessionHistorySnapshot, SessionSnapshot, TabSnapshot,
+    WorkspaceSnapshot,
 };
 pub(crate) use self::sweep::{
-    capture_sweep, delete_sweep_snapshot, keep_closed_panes, layout_panes, load_sweep_snapshot,
-    merge_sweep_snapshot, reinsert_position, SweepSnapshot,
+    capture_sweep, delete_sweep_snapshot, keep_closed_panes, load_sweep_snapshot,
+    merge_sweep_snapshot, record_kept_pane, reinsert_position, revert_sweep_snapshot,
+    SnapshotPaneRef, SweepSnapshot, SweptPane,
 };
 pub(crate) use self::writer::SessionWriter;

@@ -153,10 +153,48 @@ pub enum LayoutSnapshot {
     },
 }
 
+impl LayoutSnapshot {
+    /// Leaf pane ids, in layout order.
+    pub fn pane_ids(&self) -> Vec<u32> {
+        let mut ids = Vec::new();
+        self.collect_pane_ids(&mut ids);
+        ids
+    }
+
+    fn collect_pane_ids(&self, ids: &mut Vec<u32>) {
+        match self {
+            LayoutSnapshot::Pane(id) => ids.push(*id),
+            LayoutSnapshot::Split { first, second, .. } => {
+                first.collect_pane_ids(ids);
+                second.collect_pane_ids(ids);
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Serialize, Deserialize)]
 pub enum DirectionSnapshot {
     Horizontal,
     Vertical,
+}
+
+impl From<DirectionSnapshot> for ratatui::layout::Direction {
+    fn from(direction: DirectionSnapshot) -> Self {
+        match direction {
+            DirectionSnapshot::Horizontal => Self::Horizontal,
+            DirectionSnapshot::Vertical => Self::Vertical,
+        }
+    }
+}
+
+impl WorkspaceSnapshot {
+    /// Raw pane ids keyed by their public pane number.
+    pub(crate) fn raw_pane_ids_by_number(&self) -> std::collections::HashMap<usize, u32> {
+        self.public_pane_numbers
+            .iter()
+            .map(|(raw, number)| (*number, *raw))
+            .collect()
+    }
 }
 
 impl From<LegacyWorkspaceSnapshot> for WorkspaceSnapshot {

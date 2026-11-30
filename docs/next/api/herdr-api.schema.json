@@ -4533,6 +4533,21 @@
           },
           "type": "object"
         },
+        "WorkspaceSweepKind": {
+          "description": "How a sweep treats one workspace.",
+          "oneOf": [
+            {
+              "const": "full",
+              "description": "Every agent is sweepable: all panes close and one fresh shell pane opens.",
+              "type": "string"
+            },
+            {
+              "const": "partial",
+              "description": "A working agent stays: only the sweepable agent panes close.",
+              "type": "string"
+            }
+          ]
+        },
         "WorkspaceSweepParams": {
           "description": "Parameters for `workspace.sweep`.",
           "properties": {
@@ -4544,6 +4559,13 @@
               "description": "Treat working agents as sweepable.",
               "type": "boolean"
             },
+            "plan": {
+              "description": "Sweep exactly these workspaces of an earlier dry run instead of planning\nagain. A workspace whose plan has changed since is skipped with an error.",
+              "items": {
+                "$ref": "#/schemas/request/$defs/WorkspaceSweepTarget"
+              },
+              "type": "array"
+            },
             "workspace_id": {
               "description": "Limit the sweep to this workspace.",
               "type": [
@@ -4552,6 +4574,30 @@
               ]
             }
           },
+          "type": "object"
+        },
+        "WorkspaceSweepTarget": {
+          "description": "One workspace of a confirmed sweep plan.",
+          "properties": {
+            "kind": {
+              "$ref": "#/schemas/request/$defs/WorkspaceSweepKind"
+            },
+            "pane_ids": {
+              "description": "The panes the plan closes.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "workspace_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "workspace_id",
+            "kind",
+            "pane_ids"
+          ],
           "type": "object"
         },
         "WorkspaceTarget": {
@@ -10763,6 +10809,13 @@
         "WorkspaceRestoreEntry": {
           "description": "One workspace in a restore plan or outcome.",
           "properties": {
+            "error": {
+              "description": "Why the workspace could not be rebuilt; its snapshot is kept.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "label": {
               "type": "string"
             },
@@ -10792,7 +10845,7 @@
           "oneOf": [
             {
               "const": "rebuild",
-              "description": "The workspace holds only the pane its sweep kept: the original tabs\ncome back in their original order, before that pane's tab.",
+              "description": "The workspace holds only the fresh pane its full sweep kept: the\noriginal tabs come back exactly, in their original order, and replace\nthat pane.",
               "type": "string"
             },
             {
@@ -10874,6 +10927,13 @@
         "WorkspaceSweepEntry": {
           "description": "One workspace in a sweep plan or outcome.",
           "properties": {
+            "error": {
+              "description": "Why this workspace was not swept; nothing in it was closed.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "fresh_pane_cwd": {
               "description": "Folder of the fresh shell pane a full sweep opens.",
               "type": [

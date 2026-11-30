@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use crate::api::schema::{
     Method, Request, WorkspaceCreateParams, WorkspaceRenameParams, WorkspaceReportMetadataParams,
     WorkspaceRestoreEntry, WorkspaceRestoreMode, WorkspaceRestorePaneKind, WorkspaceRestoreParams,
-    WorkspaceSweepEntry, WorkspaceSweepKind, WorkspaceSweepParams,
+    WorkspaceSweepEntry, WorkspaceSweepKind, WorkspaceSweepParams, WorkspaceSweepTarget,
 };
 
 pub(super) fn run_workspace_command(args: &[String]) -> std::io::Result<i32> {
@@ -313,14 +313,14 @@ fn workspace_sweep(args: &[String]) -> std::io::Result<i32> {
             return Ok(2);
         }
     };
-    let params = |dry_run| WorkspaceSweepParams {
-        workspace_id: args.workspace_id.clone(),
-        force: args.force,
-        dry_run,
-    };
     let plan = super::send_request(&Request {
         id: "cli:workspace:sweep:plan".into(),
-        method: Method::WorkspaceSweep(params(true)),
+        method: Method::WorkspaceSweep(WorkspaceSweepParams {
+            workspace_id: args.workspace_id.clone(),
+            force: args.force,
+            dry_run: true,
+            plan: Vec::new(),
+        }),
     })?;
     if plan.get("error").is_some() {
         return super::print_response(&plan);
@@ -347,10 +347,39 @@ fn workspace_sweep(args: &[String]) -> std::io::Result<i32> {
             return Ok(1);
         }
     }
-    super::print_response(&super::send_request(&Request {
+    // Run exactly the plan that was shown; anything that changed since is skipped.
+    let response = super::send_request(&Request {
         id: "cli:workspace:sweep".into(),
-        method: Method::WorkspaceSweep(params(false)),
-    })?)
+        method: Method::WorkspaceSweep(WorkspaceSweepParams {
+            workspace_id: None,
+            force: args.force,
+            dry_run: false,
+            plan: workspaces.iter().map(WorkspaceSweepTarget::of).collect(),
+        }),
+    })?;
+    let code = super::print_response(&response)?;
+    let failed = report_sweep_errors(&response);
+    Ok(if code == 0 && failed { 1 } else { code })
+}
+
+/// Prints why each workspace that was not swept was left alone; true when any was.
+fn report_sweep_errors(response: &serde_json::Value) -> bool {
+    let workspaces: Vec<WorkspaceSweepEntry> = response
+        .pointer("/result/workspaces")
+        .cloned()
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default();
+    let mut failed = false;
+    for entry in &workspaces {
+        if let Some(error) = &entry.error {
+            eprintln!(
+                "not swept: {} ({}): {error}",
+                entry.label, entry.workspace_id
+            );
+            failed = true;
+        }
+    }
+    failed
 }
 
 fn describe_sweep_plan(workspaces: &[WorkspaceSweepEntry]) -> String {
@@ -451,17 +480,39 @@ fn workspace_restore(args: &[String]) -> std::io::Result<i32> {
             return Ok(1);
         }
     }
-    super::print_response(&super::send_request(&Request {
+    // Without --all, restore the workspace the plan showed even if focus moved.
+    let pinned = WorkspaceRestoreParams {
+        workspace_id: (!all).then(|| workspaces[0].workspace_id.clone()),
+        ..params(false)
+    };
+    let response = super::send_request(&Request {
         id: "cli:workspace:restore".into(),
-        method: Method::WorkspaceRestore(params(false)),
-    })?)
+        method: Method::WorkspaceRestore(pinned),
+    })?;
+    let code = super::print_response(&response)?;
+    let restored: Vec<WorkspaceRestoreEntry> = response
+        .pointer("/result/workspaces")
+        .cloned()
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default();
+    let mut failed = false;
+    for entry in &restored {
+        if let Some(error) = &entry.error {
+            eprintln!(
+                "not restored: {} ({}): {error}",
+                entry.label, entry.workspace_id
+            );
+            failed = true;
+        }
+    }
+    Ok(if code == 0 && failed { 1 } else { code })
 }
 
 fn describe_restore_plan(workspaces: &[WorkspaceRestoreEntry]) -> String {
     let mut text = String::new();
     for entry in workspaces {
         let mode = match entry.mode {
-            WorkspaceRestoreMode::Rebuild => "rebuild its tabs",
+            WorkspaceRestoreMode::Rebuild => "rebuild its tabs in place of the fresh pane",
             WorkspaceRestoreMode::Append => "add its tabs after the current ones",
         };
         text.push_str(&format!(
@@ -528,6 +579,7 @@ mod tests {
                 pane(WorkspaceRestorePaneKind::Command, Some("npm run dev")),
                 pane(WorkspaceRestorePaneKind::Shell, None),
             ],
+            error: None,
         }]);
 
         assert!(text.contains("api (w1)"), "{text}");

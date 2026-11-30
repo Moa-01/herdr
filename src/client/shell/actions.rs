@@ -127,9 +127,8 @@ impl ClientShellState {
                     self.push_endpoint_method_with_kind(
                         crate::api::schema::Method::WorkspaceSweep(
                             crate::api::schema::WorkspaceSweepParams {
-                                workspace_id: None,
-                                force: false,
                                 dry_run: true,
+                                ..Default::default()
                             },
                         ),
                         PendingEndpointKind::SweepPreview,
@@ -881,6 +880,15 @@ impl ClientShellState {
                 }) = result
                 {
                     self.open_sweep_confirmation(&workspaces);
+                }
+                return (true, Vec::new());
+            }
+            PendingEndpointKind::SweepRun => {
+                if let Ok(crate::api::schema::ResponseResult::WorkspaceSweep {
+                    workspaces, ..
+                }) = result
+                {
+                    self.report_sweep_errors(&workspaces);
                 }
                 return (true, Vec::new());
             }

@@ -92,7 +92,54 @@ fn sweep_binding_confirms_the_dry_run_counts_then_sweeps() {
         panic!("confirming should run the sweep");
     };
     assert!(!params.dry_run && !params.force && params.workspace_id.is_none());
+    let confirmed: Vec<_> = params
+        .plan
+        .iter()
+        .map(|target| {
+            (
+                target.workspace_id.as_str(),
+                target.kind,
+                target.pane_ids.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        confirmed,
+        vec![
+            (
+                "ws_2",
+                crate::api::schema::WorkspaceSweepKind::Full,
+                vec!["p1".to_string(), "p2".to_string()]
+            ),
+            (
+                "ws_3",
+                crate::api::schema::WorkspaceSweepKind::Partial,
+                vec!["p3".to_string()]
+            ),
+        ],
+        "runs exactly the plan shown"
+    );
     assert!(state.overlay.is_none());
+}
+
+#[test]
+fn workspaces_the_confirmed_sweep_left_alone_are_reported() {
+    let (mut state, _) = press_sweep(two_workspace_plan());
+    let accepted = state.handle_input_bytes(b"\r");
+    let [ClientShellAction::Endpoint { request, .. }] = &accepted.actions[..] else {
+        panic!("one endpoint request");
+    };
+    let mut outcome = two_workspace_plan();
+    if let ResponseResult::WorkspaceSweep { workspaces, .. } = &mut outcome {
+        workspaces[1].error = Some("changed since it was planned; nothing was closed".into());
+    }
+
+    let (repaint, _) = state.handle_endpoint_result("boot-1", &request.id, Ok(outcome));
+
+    assert!(repaint);
+    let text = frame_rows(&state.compose(106, 24).unwrap()).join("\n");
+    assert!(text.contains("1 workspace not swept"), "{text}");
+    assert!(text.contains("web: changed since it was planned"), "{text}");
 }
 
 #[test]
@@ -207,3 +254,4 @@ fn no_snapshot_shows_a_message_instead_of_a_prompt() {
     assert!(text.contains("Nothing to restore"), "{text}");
     assert!(!text.contains("Action rejected"), "{text}");
 }
+

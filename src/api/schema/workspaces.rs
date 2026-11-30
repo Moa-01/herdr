@@ -38,6 +38,34 @@ pub struct WorkspaceSweepParams {
     /// Return the plan without changing anything.
     #[serde(default, skip_serializing_if = "super::is_false")]
     pub dry_run: bool,
+    /// Sweep exactly these workspaces of an earlier dry run instead of planning
+    /// again. A workspace whose plan has changed since is skipped with an error.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plan: Vec<WorkspaceSweepTarget>,
+}
+
+/// One workspace of a confirmed sweep plan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct WorkspaceSweepTarget {
+    pub workspace_id: String,
+    pub kind: WorkspaceSweepKind,
+    /// The panes the plan closes.
+    pub pane_ids: Vec<String>,
+}
+
+impl WorkspaceSweepTarget {
+    /// The confirmable part of a planned workspace.
+    pub fn of(entry: &WorkspaceSweepEntry) -> Self {
+        Self {
+            workspace_id: entry.workspace_id.clone(),
+            kind: entry.kind,
+            pane_ids: entry
+                .panes
+                .iter()
+                .map(|pane| pane.pane_id.clone())
+                .collect(),
+        }
+    }
 }
 
 /// How a sweep treats one workspace.
@@ -64,6 +92,9 @@ pub struct WorkspaceSweepEntry {
     /// The fresh pane a full sweep opened; absent in a dry run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fresh_pane_id: Option<String>,
+    /// Why this workspace was not swept; nothing in it was closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// Parameters for `workspace.restore`.
@@ -84,8 +115,9 @@ pub struct WorkspaceRestoreParams {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkspaceRestoreMode {
-    /// The workspace holds only the pane its sweep kept: the original tabs
-    /// come back in their original order, before that pane's tab.
+    /// The workspace holds only the fresh pane its full sweep kept: the
+    /// original tabs come back exactly, in their original order, and replace
+    /// that pane.
     Rebuild,
     /// The workspace was used since its sweep: panes go back into their tab
     /// when it is still open, other restored tabs go after the existing ones.
@@ -132,6 +164,9 @@ pub struct WorkspaceRestoreEntry {
     pub label: String,
     pub mode: WorkspaceRestoreMode,
     pub panes: Vec<WorkspaceRestorePane>,
+    /// Why the workspace could not be rebuilt; its snapshot is kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

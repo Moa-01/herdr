@@ -24,11 +24,28 @@ use crate::workspace::Workspace;
 pub(crate) struct SweepSnapshot {
     #[serde(default)]
     pub version: u32,
+    /// Public number of the fresh pane the last full sweep kept; restore
+    /// rebuilds the original tabs in place of it while it is all that is left.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_pane: Option<usize>,
     pub workspace: WorkspaceSnapshot,
 }
 
-/// A pane a sweep closes: its id, foreground command and agent label.
-pub(crate) type SweptPane = (PaneId, Option<Vec<String>>, Option<String>);
+/// A pane in a sweep snapshot: its tab's index and its snapshot pane id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct SnapshotPaneRef {
+    pub tab: usize,
+    pub pane: u32,
+}
+
+/// A pane a sweep closes, with what restore needs to start it again.
+pub(crate) struct SweptPane {
+    pub pane_id: PaneId,
+    /// Foreground command of a non-agent pane.
+    pub command: Option<Vec<String>>,
+    /// Label of the agent an agent pane holds.
+    pub agent: Option<String>,
+}
 
 /// Captures the tabs of `ws` that hold a pane in `closing`, keeping only the
 /// closing panes, each with its foreground command when it has one and its
@@ -46,11 +63,11 @@ pub(crate) fn capture_sweep(
     workspace.active_tab = 0;
     for (index, (mut tab, number)) in tabs.into_iter().zip(numbers).enumerate() {
         tab.panes.retain(|raw, pane| {
-            let Some((_, command, agent)) = closing.iter().find(|(id, ..)| id.raw() == *raw) else {
+            let Some(swept) = closing.iter().find(|swept| swept.pane_id.raw() == *raw) else {
                 return false;
             };
-            pane.command_argv = command.clone();
-            pane.swept_agent = agent.clone();
+            pane.command_argv = swept.command.clone();
+            pane.swept_agent = swept.agent.clone();
             true
         });
         if tab.panes.is_empty() {
@@ -64,6 +81,7 @@ pub(crate) fn capture_sweep(
     }
     SweepSnapshot {
         version: SNAPSHOT_VERSION,
+        kept_pane: None,
         workspace,
     }
 }
@@ -90,53 +108,73 @@ pub(crate) fn save_sweep_snapshot(
     save_json_to_path(&path, snapshot)
 }
 
-pub(crate) fn load_sweep_snapshot(dir: &Path, workspace_id: &str) -> Option<SweepSnapshot> {
-    let path = sweep_snapshot_path(dir, workspace_id)?;
+/// The stored snapshot and the file text it was read from; `None` when the
+/// workspace has none. A file that cannot be read or parsed, or that comes
+/// from a newer herdr, is an error, never "no snapshot".
+fn read_sweep_snapshot(
+    dir: &Path,
+    workspace_id: &str,
+) -> std::io::Result<Option<(SweepSnapshot, String)>> {
+    let path = sweep_snapshot_path(dir, workspace_id).ok_or_else(|| bad_id(workspace_id))?;
     let content = match std::fs::read_to_string(&path) {
         Ok(content) => content,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
-        Err(err) => {
-            tracing::warn!(path = %path.display(), err = %err, "failed to read sweep snapshot");
-            return None;
-        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err),
     };
-    match serde_json::from_str::<SweepSnapshot>(&content) {
-        Ok(snapshot) if snapshot.version <= SNAPSHOT_VERSION => Some(snapshot),
-        Ok(snapshot) => {
-            tracing::warn!(path = %path.display(), file_version = snapshot.version,
-                "sweep snapshot is from a newer herdr version, ignoring");
-            None
-        }
+    let snapshot = serde_json::from_str::<SweepSnapshot>(&content).map_err(|err| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("unreadable sweep snapshot {}: {err}", path.display()),
+        )
+    })?;
+    if snapshot.version > SNAPSHOT_VERSION {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "sweep snapshot {} is from a newer herdr version",
+                path.display()
+            ),
+        ));
+    }
+    Ok(Some((snapshot, content)))
+}
+
+pub(crate) fn load_sweep_snapshot(dir: &Path, workspace_id: &str) -> Option<SweepSnapshot> {
+    match read_sweep_snapshot(dir, workspace_id) {
+        Ok(snapshot) => snapshot.map(|(snapshot, _)| snapshot),
         Err(err) => {
-            tracing::warn!(path = %path.display(), err = %err, "failed to parse sweep snapshot, ignoring");
+            tracing::warn!(workspace_id, err = %err, "ignoring sweep snapshot");
             None
         }
     }
 }
 
+/// The file text a merge replaced (`None`: there was no file), for
+/// [`revert_sweep_snapshot`].
+pub(crate) struct ReplacedSweepSnapshot(Option<String>);
+
 /// Saves `new`, merged into the workspace's existing snapshot when it has one.
 /// A tab already in the snapshot gains the newly closed panes when its stored
 /// split tree still holds them; otherwise the tab is added as its own entry.
+/// Fails without touching the file when the existing snapshot is unreadable.
 pub(crate) fn merge_sweep_snapshot(
     dir: &Path,
     workspace_id: &str,
     new: SweepSnapshot,
-) -> std::io::Result<()> {
-    let Some(mut merged) = load_sweep_snapshot(dir, workspace_id) else {
-        return save_sweep_snapshot(dir, workspace_id, &new);
+) -> std::io::Result<ReplacedSweepSnapshot> {
+    let Some((mut merged, previous)) = read_sweep_snapshot(dir, workspace_id)? else {
+        save_sweep_snapshot(dir, workspace_id, &new)?;
+        return Ok(ReplacedSweepSnapshot(None));
     };
+    merged.kept_pane = new.kept_pane;
     let ws = &mut merged.workspace;
     // Raw pane ids restart after a server restart; public pane numbers do not.
     // Move the new ids into the file's id space through the public numbers.
-    let stored: HashMap<usize, u32> = ws
-        .public_pane_numbers
-        .iter()
-        .map(|(raw, number)| (*number, *raw))
-        .collect();
+    let stored = ws.raw_pane_ids_by_number();
     let mut next_raw = ws
         .tabs
         .iter()
-        .flat_map(|tab| layout_panes(&tab.layout))
+        .flat_map(|tab| tab.layout.pane_ids())
         .chain(ws.public_pane_numbers.keys().copied())
         .max()
         .unwrap_or(0)
@@ -146,7 +184,7 @@ pub(crate) fn merge_sweep_snapshot(
         .workspace
         .tabs
         .iter()
-        .flat_map(|tab| layout_panes(&tab.layout))
+        .flat_map(|tab| tab.layout.pane_ids())
     {
         let number = new.workspace.public_pane_numbers.get(&raw).copied();
         let id = number.and_then(|number| stored.get(&number).copied());
@@ -184,7 +222,11 @@ pub(crate) fn merge_sweep_snapshot(
             .iter()
             .zip(ws.tabs.iter_mut())
             .find(|(n, old)| {
-                **n == number && tab.panes.keys().all(|id| layout_has_pane(&old.layout, *id))
+                **n == number
+                    && tab
+                        .panes
+                        .keys()
+                        .all(|id| old.layout.pane_ids().contains(id))
             })
             .map(|(_, old)| old);
         match existing {
@@ -195,27 +237,42 @@ pub(crate) fn merge_sweep_snapshot(
             }
         }
     }
-    save_sweep_snapshot(dir, workspace_id, &merged)
+    save_sweep_snapshot(dir, workspace_id, &merged)?;
+    Ok(ReplacedSweepSnapshot(Some(previous)))
+}
+
+/// Undoes a merge for a sweep that was abandoned after it saved.
+pub(crate) fn revert_sweep_snapshot(
+    dir: &Path,
+    workspace_id: &str,
+    replaced: ReplacedSweepSnapshot,
+) -> std::io::Result<()> {
+    let path = sweep_snapshot_path(dir, workspace_id).ok_or_else(|| bad_id(workspace_id))?;
+    match replaced.0 {
+        Some(previous) => std::fs::write(path, previous),
+        None => clear_path(&path),
+    }
+}
+
+/// Records the public number of the fresh pane a full sweep kept, so restore
+/// can tell whether the workspace is still just that pane.
+pub(crate) fn record_kept_pane(
+    dir: &Path,
+    workspace_id: &str,
+    public_pane_number: usize,
+) -> std::io::Result<()> {
+    let Some((mut snapshot, _)) = read_sweep_snapshot(dir, workspace_id)? else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "no sweep snapshot to record the kept pane in",
+        ));
+    };
+    snapshot.kept_pane = Some(public_pane_number);
+    save_sweep_snapshot(dir, workspace_id, &snapshot)
 }
 
 pub(crate) fn delete_sweep_snapshot(dir: &Path, workspace_id: &str) -> std::io::Result<()> {
     clear_path(&sweep_snapshot_path(dir, workspace_id).ok_or_else(|| bad_id(workspace_id))?)
-}
-
-fn layout_has_pane(layout: &LayoutSnapshot, id: u32) -> bool {
-    layout_panes(layout).contains(&id)
-}
-
-/// Leaf pane ids of a split tree, in layout order.
-pub(crate) fn layout_panes(layout: &LayoutSnapshot) -> Vec<u32> {
-    match layout {
-        LayoutSnapshot::Pane(pane) => vec![*pane],
-        LayoutSnapshot::Split { first, second, .. } => {
-            let mut panes = layout_panes(first);
-            panes.extend(layout_panes(second));
-            panes
-        }
-    }
 }
 
 /// Drops the leaves of each tab that the sweep left open, keeping the split
@@ -283,7 +340,8 @@ pub(crate) fn reinsert_position(
             continue;
         };
         let sibling = if pane_first { second } else { first };
-        let anchors: Vec<u32> = layout_panes(sibling)
+        let anchors: Vec<u32> = sibling
+            .pane_ids()
             .into_iter()
             .filter(|id| open(*id))
             .collect();
@@ -370,7 +428,7 @@ mod tests {
         TabSnapshot {
             custom_name: Some("work".into()),
             layout: LayoutSnapshot::Split {
-                direction: crate::persist::DirectionSnapshot::Horizontal,
+                direction: DirectionSnapshot::Horizontal,
                 ratio: 0.3,
                 first: Box::new(LayoutSnapshot::Pane(1)),
                 second: Box::new(LayoutSnapshot::Pane(2)),
@@ -389,6 +447,7 @@ mod tests {
         let (numbers, tabs) = tabs.into_iter().unzip();
         SweepSnapshot {
             version: SNAPSHOT_VERSION,
+            kept_pane: None,
             workspace: WorkspaceSnapshot {
                 id: Some("w1".into()),
                 custom_name: None,
@@ -496,6 +555,51 @@ mod tests {
                 (5, PathBuf::from("/src/other"))
             ]
         );
+    }
+
+    #[test]
+    fn merge_refuses_to_replace_a_snapshot_it_cannot_read() {
+        let dir = temp_dir("merge-unreadable");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sweep-w1.json");
+        std::fs::write(&path, "not json").unwrap();
+
+        assert!(merge_sweep_snapshot(&dir, "w1", snapshot(vec![(1, tab(&[1]))])).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "not json");
+
+        let mut newer = snapshot(vec![(1, tab(&[2]))]);
+        newer.version = SNAPSHOT_VERSION + 1;
+        save_sweep_snapshot(&dir, "w1", &newer).unwrap();
+        let stored = std::fs::read_to_string(&path).unwrap();
+        assert!(merge_sweep_snapshot(&dir, "w1", snapshot(vec![(1, tab(&[1]))])).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), stored);
+    }
+
+    #[test]
+    fn revert_puts_back_what_a_merge_replaced() {
+        let dir = temp_dir("revert");
+        let first = merge_sweep_snapshot(&dir, "w1", snapshot(vec![(1, tab(&[2]))])).unwrap();
+        let second = merge_sweep_snapshot(&dir, "w1", snapshot(vec![(1, tab(&[1]))])).unwrap();
+
+        revert_sweep_snapshot(&dir, "w1", second).unwrap();
+        assert_eq!(
+            closed_panes(&load_sweep_snapshot(&dir, "w1").unwrap()),
+            vec![(1, vec![2])]
+        );
+        revert_sweep_snapshot(&dir, "w1", first).unwrap();
+        assert!(load_sweep_snapshot(&dir, "w1").is_none());
+    }
+
+    #[test]
+    fn a_new_sweep_replaces_the_recorded_kept_pane() {
+        let dir = temp_dir("kept");
+        merge_sweep_snapshot(&dir, "w1", snapshot(vec![(1, tab(&[1, 2]))])).unwrap();
+        record_kept_pane(&dir, "w1", 7).unwrap();
+        assert_eq!(load_sweep_snapshot(&dir, "w1").unwrap().kept_pane, Some(7));
+
+        merge_sweep_snapshot(&dir, "w1", snapshot(vec![(2, tab(&[1]))])).unwrap();
+
+        assert_eq!(load_sweep_snapshot(&dir, "w1").unwrap().kept_pane, None);
     }
 
     #[test]

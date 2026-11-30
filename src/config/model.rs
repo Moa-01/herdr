@@ -1148,7 +1148,7 @@ impl Default for KeysConfig {
             rename_workspace: BindingConfig::one("prefix+shift+w"),
             close_workspace: BindingConfig::one("prefix+shift+d"),
             sweep_workspaces: BindingConfig::one("prefix+backtick"),
-            // ponytail: `~` is how shift+backtick arrives; "shift+backtick" would miss legacy terminals.
+            // `~` is how shift+backtick arrives; "shift+backtick" would miss legacy terminals.
             restore_workspace: BindingConfig::one("prefix+~"),
             workspace_picker: BindingConfig::one("prefix+w"),
             goto: BindingConfig::one("prefix+g"),

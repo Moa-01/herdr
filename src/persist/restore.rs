@@ -2,7 +2,6 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use ratatui::layout::Direction;
 use tokio::sync::{mpsc, Notify};
 use tracing::{error, warn};
 
@@ -19,8 +18,7 @@ use super::snapshot::{
     WorkspaceHistorySnapshot,
 };
 use super::{
-    DirectionSnapshot, LayoutSnapshot, SessionHistorySnapshot, SessionSnapshot, TabSnapshot,
-    WorkspaceSnapshot,
+    LayoutSnapshot, SessionHistorySnapshot, SessionSnapshot, TabSnapshot, WorkspaceSnapshot,
 };
 
 struct AgentRestoreState<'a> {
@@ -35,13 +33,13 @@ struct PaneRestoreStartup<'a> {
     reserved_agent_session: Option<String>,
 }
 
-struct RestoreRuntimeContext<'a> {
-    scrollback_limit_bytes: usize,
-    shell_config: crate::pane::PaneShellConfig<'a>,
-    resume_agents_on_restore: bool,
-    events: mpsc::Sender<AppEvent>,
-    render_notify: Arc<Notify>,
-    render_dirty: Arc<RenderSignal>,
+pub(crate) struct RestoreRuntimeContext<'a> {
+    pub(crate) scrollback_limit_bytes: usize,
+    pub(crate) shell_config: crate::pane::PaneShellConfig<'a>,
+    pub(crate) resume_agents_on_restore: bool,
+    pub(crate) events: mpsc::Sender<AppEvent>,
+    pub(crate) render_notify: Arc<Notify>,
+    pub(crate) render_dirty: Arc<RenderSignal>,
 }
 
 type RestoredSession = (
@@ -126,7 +124,7 @@ pub fn handoff_pane_aliases(
     let mut aliases = HashMap::new();
     for (ws_snap, workspace) in snapshot.workspaces.iter().zip(workspaces) {
         for (tab_snap, tab) in ws_snap.tabs.iter().zip(&workspace.tabs) {
-            let old_ids = collect_snapshot_pane_ids(&tab_snap.layout);
+            let old_ids = tab_snap.layout.pane_ids();
             let new_ids = tab.layout.pane_ids();
             for (old_id, new_id) in old_ids.into_iter().zip(new_ids) {
                 if old_id != new_id.raw() {
@@ -138,33 +136,13 @@ pub fn handoff_pane_aliases(
     aliases
 }
 
-#[cfg(unix)]
-fn collect_snapshot_pane_ids(node: &LayoutSnapshot) -> Vec<u32> {
-    let mut ids = Vec::new();
-    collect_snapshot_ids_inner(node, &mut ids);
-    ids
-}
-
-#[cfg(unix)]
-fn collect_snapshot_ids_inner(node: &LayoutSnapshot, ids: &mut Vec<u32>) {
-    match node {
-        LayoutSnapshot::Pane(id) => ids.push(*id),
-        LayoutSnapshot::Split { first, second, .. } => {
-            collect_snapshot_ids_inner(first, ids);
-            collect_snapshot_ids_inner(second, ids);
-        }
-    }
-}
-
 fn migrated_public_pane_numbers_by_old_raw(
     snap: &WorkspaceSnapshot,
     next_public_pane_number: &mut usize,
 ) -> HashMap<u32, usize> {
     let mut public_numbers = snap.public_pane_numbers.clone();
     for tab in &snap.tabs {
-        let mut pane_ids = Vec::new();
-        collect_layout_snapshot_pane_ids(&tab.layout, &mut pane_ids);
-        for old_raw in pane_ids {
+        for old_raw in tab.layout.pane_ids() {
             public_numbers.entry(old_raw).or_insert_with(|| {
                 let number = *next_public_pane_number;
                 *next_public_pane_number += 1;
@@ -173,16 +151,6 @@ fn migrated_public_pane_numbers_by_old_raw(
         }
     }
     public_numbers
-}
-
-fn collect_layout_snapshot_pane_ids(node: &LayoutSnapshot, ids: &mut Vec<u32>) {
-    match node {
-        LayoutSnapshot::Pane(id) => ids.push(*id),
-        LayoutSnapshot::Split { first, second, .. } => {
-            collect_layout_snapshot_pane_ids(first, ids);
-            collect_layout_snapshot_pane_ids(second, ids);
-        }
-    }
 }
 
 #[cfg(unix)]
@@ -441,55 +409,46 @@ fn restore_workspace(
 }
 
 /// Builds the tabs of a sweep snapshot into a detached workspace. Agents get a
-/// pending resume plan; `notes` (keyed by tab index and snapshot pane id) are
-/// shown as the first line of a pane that starts without one.
-#[allow(clippy::too_many_arguments)]
+/// pending resume plan whatever `runtime.resume_agents_on_restore` says;
+/// `notes` are shown as the first line of a pane that starts without one.
 pub(crate) fn restore_sweep_workspace(
     snap: &WorkspaceSnapshot,
-    notes: &HashMap<(usize, u32), String>,
+    notes: &HashMap<super::sweep::SnapshotPaneRef, String>,
     rows: u16,
     cols: u16,
-    scrollback_limit_bytes: usize,
-    shell_config: crate::pane::PaneShellConfig<'_>,
-    events: mpsc::Sender<AppEvent>,
-    render_notify: Arc<Notify>,
-    render_dirty: Arc<RenderSignal>,
+    runtime: RestoreRuntimeContext<'_>,
 ) -> Option<RestoredWorkspace> {
     let history = WorkspaceHistorySnapshot {
         tabs: (0..snap.tabs.len())
             .map(|tab_idx| TabHistorySnapshot {
                 panes: notes
                     .iter()
-                    .filter(|((idx, _), _)| *idx == tab_idx)
-                    .map(|((_, raw), note)| {
+                    .filter(|(at, _)| at.tab == tab_idx)
+                    .map(|(at, note)| {
                         let ansi = format!("\x1b[2m{note}\x1b[0m\r\n");
-                        (*raw, PaneHistorySnapshot { ansi, lines: 1 })
+                        (at.pane, PaneHistorySnapshot { ansi, lines: 1 })
                     })
                     .collect(),
             })
             .collect(),
     };
-    let runtime_context = RestoreRuntimeContext {
-        scrollback_limit_bytes,
-        shell_config,
+    let runtime = RestoreRuntimeContext {
         resume_agents_on_restore: true,
-        events,
-        render_notify,
-        render_dirty,
+        ..runtime
     };
     restore_workspace(
         snap,
         Some(&history),
         rows,
         cols,
-        &runtime_context,
+        &runtime,
         &mut HashSet::new(),
         &mut HashMap::new(),
     )
     .0
 }
 
-/// The resume plan a session restore would use for this pane, if any.
+// The resume plan a session restore would use for this pane, if any.
 pub(crate) fn sweep_pane_resume_plan(
     pane: &super::snapshot::PaneSnapshot,
 ) -> Option<crate::agent_resume::AgentResumePlan> {
@@ -1042,12 +1001,8 @@ fn remap_inner(snap: &LayoutSnapshot, id_map: &mut HashMap<u32, PaneId>) -> Node
         } => {
             let first_node = remap_inner(first, id_map);
             let second_node = remap_inner(second, id_map);
-            let dir = match direction {
-                DirectionSnapshot::Horizontal => Direction::Horizontal,
-                DirectionSnapshot::Vertical => Direction::Vertical,
-            };
             Node::Split {
-                direction: dir,
+                direction: (*direction).into(),
                 ratio: *ratio,
                 first: Box::new(first_node),
                 second: Box::new(second_node),
@@ -1075,6 +1030,7 @@ fn collect_ids_inner(node: &Node, ids: &mut Vec<PaneId>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ratatui::layout::Direction;
 
     fn test_session_path(name: &str) -> String {
         std::env::current_dir()
