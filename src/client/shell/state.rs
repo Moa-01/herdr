@@ -589,6 +589,8 @@ pub(super) struct ClientConfirmCloseOverlay {
     pub(super) tab_target: Option<ClientTabCloseConfirmation>,
     pub(super) title: String,
     pub(super) detail: String,
+    /// Confirming runs `workspace.sweep` instead of a close.
+    pub(super) sweep: bool,
 }
 
 #[derive(Debug)]
@@ -667,6 +669,7 @@ pub(super) enum PendingEndpointKind {
     PaneLinkResolve {
         target: super::link_hover::LinkHoverTarget,
     },
+    SweepPreview,
     OpenFile {
         path: std::path::PathBuf,
     },

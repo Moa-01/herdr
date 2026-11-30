@@ -139,6 +139,10 @@ pub(crate) fn keybind_help_groups(
                 ),
                 entry(binding_label(&keybinds.close_workspace), "close workspace"),
                 entry(
+                    binding_label(&keybinds.sweep_workspaces),
+                    "sweep workspaces",
+                ),
+                entry(
                     binding_label(&keybinds.previous_workspace),
                     "previous workspace",
                 ),
@@ -303,6 +307,17 @@ mod tests {
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0].1[0].1, "close pane");
         assert!(filter_keybind_help_groups(groups(), "panes").is_empty());
+    }
+
+    #[test]
+    fn help_lists_the_sweep_binding() {
+        let groups = keybind_help_groups(&crate::config::Config::default().keybinds(), &[]);
+        let entry = groups
+            .iter()
+            .flat_map(|(_, entries)| entries)
+            .find(|(_, label)| label.as_ref() == "sweep workspaces")
+            .expect("sweep entry");
+        assert_ne!(entry.0, "unset");
     }
 
     #[test]
