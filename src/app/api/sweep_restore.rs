@@ -181,6 +181,7 @@ impl App {
             self.state.terminals.insert(terminal.id.clone(), terminal);
         }
         for (terminal_id, runtime) in runtimes {
+            runtime.apply_host_terminal_theme(self.state.host_terminal_theme);
             self.terminal_runtimes.insert(terminal_id, runtime);
         }
         let ws_idx = planned.ws_idx;
@@ -519,6 +520,7 @@ mod tests {
             active_tab_name,
             ..
         } = swept();
+        app.state.view.terminal_area = ratatui::layout::Rect::new(0, 0, 100, 30);
         let (_, plan) = restore(&mut app, of(&workspace_id, true)).unwrap();
 
         let (dry, done) = restore(&mut app, of(&workspace_id, false)).unwrap();
@@ -545,6 +547,15 @@ mod tests {
         );
         let resumed_id = resumed_terminal.id.clone();
         assert!(app.terminal_runtimes.get(&resumed_id).is_none());
+        assert!(
+            app.pending_agent_resume_deadline.is_some(),
+            "resume is armed"
+        );
+        app.start_pending_agent_resumes(std::time::Instant::now(), true);
+        assert!(app.terminal_runtimes.get(&resumed_id).is_some(), "resumed");
+        assert!(terminal(&mut app, resumed)
+            .pending_agent_resume_plan
+            .is_none());
         let command = restored_pane(&app, ws_idx, &done[0].panes[1]);
         let command_id = app
             .find_pane(command)
