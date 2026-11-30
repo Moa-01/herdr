@@ -6,19 +6,22 @@ use std::path::Path;
 use bytes::Bytes;
 
 use crate::api::schema::{
-    ResponseResult, WorkspaceRestoreEntry, WorkspaceRestoreMode, WorkspaceRestorePane,
-    WorkspaceRestorePaneKind, WorkspaceRestoreParams,
+    EventData, EventEnvelope, EventKind, ResponseResult, WorkspaceRestoreEntry,
+    WorkspaceRestoreMode, WorkspaceRestorePane, WorkspaceRestorePaneKind, WorkspaceRestoreParams,
 };
 use crate::app::App;
 use crate::layout::PaneId;
-use crate::persist::{PaneSnapshot, WorkspaceSnapshot};
+use crate::persist::{DirectionSnapshot, LayoutSnapshot, PaneSnapshot, WorkspaceSnapshot};
+use crate::workspace::Tab;
 
 use super::responses::{encode_error, encode_success};
 
 /// One workspace the restore will rebuild.
 struct PlannedRestore {
     ws_idx: usize,
+    /// Closed panes only; `layouts` keeps each tab's whole recorded tree.
     snapshot: WorkspaceSnapshot,
+    layouts: Vec<LayoutSnapshot>,
     /// (tab index, snapshot pane id) of each pane in `entry.panes`.
     sources: Vec<(usize, u32)>,
     entry: WorkspaceRestoreEntry,
@@ -95,6 +98,7 @@ impl App {
             .tabs
             .iter()
             .all(|tab| crate::persist::layout_panes(&tab.layout).len() == tab.panes.len());
+        let layouts = snapshot.tabs.iter().map(|tab| tab.layout.clone()).collect();
         crate::persist::keep_closed_panes(&mut snapshot);
         let ws = self.state.workspaces.get(ws_idx)?;
         // Only the pane a full sweep kept is left: rebuild the original tabs around it.
@@ -121,6 +125,7 @@ impl App {
         Some(PlannedRestore {
             ws_idx,
             snapshot,
+            layouts,
             sources,
             entry: WorkspaceRestoreEntry {
                 workspace_id,
@@ -156,7 +161,7 @@ impl App {
             tracing::warn!(workspace_id = %planned.entry.workspace_id, err = %err,
                 "restore could not delete the sweep snapshot");
         }
-        let Some((workspace, terminals, runtimes)) = restored else {
+        let Some((mut workspace, terminals, runtimes)) = restored else {
             for pane in &mut planned.entry.panes {
                 pane.error = Some("the pane could not be rebuilt".into());
             }
@@ -185,6 +190,25 @@ impl App {
             self.terminal_runtimes.insert(terminal_id, runtime);
         }
         let ws_idx = planned.ws_idx;
+        let mut spliced = Vec::new();
+        for mut tab in std::mem::take(&mut workspace.tabs) {
+            match self.splice_restored_tab(planned, &mut workspace.public_pane_numbers, &mut tab) {
+                Some(placed) => spliced.push(placed),
+                None => workspace.tabs.push(tab),
+            }
+        }
+        for (tab_idx, panes) in spliced {
+            for pane_id in panes {
+                self.state.remove_alias_shadowed_by_new_pane(pane_id);
+                if let Some(pane) = self.pane_info(ws_idx, pane_id) {
+                    self.emit_event(EventEnvelope {
+                        event: EventKind::PaneCreated,
+                        data: EventData::PaneCreated { pane },
+                    });
+                }
+            }
+            self.emit_layout_updated_event(ws_idx, tab_idx);
+        }
         let ws = &mut self.state.workspaces[ws_idx];
         let at = match planned.entry.mode {
             WorkspaceRestoreMode::Rebuild => 0,
@@ -211,6 +235,92 @@ impl App {
             pane.pane_id = self.public_pane_id(ws_idx, new_id);
             self.start_restored_pane(new_id, pane);
         }
+    }
+
+    /// Puts the panes of `tab` (restored from a partial sweep) back into the
+    /// tab they were closed from, each at its recorded split position, when
+    /// that tab is still open: same public tab number and still holding a pane
+    /// that stayed through the sweep. Returns the tab and the panes placed, or
+    /// None with `tab` untouched, to be added as a new tab.
+    fn splice_restored_tab(
+        &mut self,
+        planned: &PlannedRestore,
+        numbers: &mut HashMap<PaneId, usize>,
+        tab: &mut Tab,
+    ) -> Option<(usize, Vec<PaneId>)> {
+        let snap = &planned.snapshot;
+        let raw_of: HashMap<usize, u32> = snap
+            .public_pane_numbers
+            .iter()
+            .map(|(raw, number)| (*number, *raw))
+            .collect();
+        let restored: HashMap<u32, PaneId> = tab
+            .layout
+            .pane_ids()
+            .into_iter()
+            .filter_map(|id| Some((*raw_of.get(numbers.get(&id)?)?, id)))
+            .collect();
+        let snap_idx = restored
+            .keys()
+            .next()
+            .and_then(|raw| snap.tabs.iter().position(|t| t.panes.contains_key(raw)));
+        let snap_idx = snap_idx.filter(|_| restored.len() == tab.layout.pane_count())?;
+        let layout = &planned.layouts[snap_idx];
+        let leaves = crate::persist::layout_panes(layout);
+        let ws = &mut self.state.workspaces[planned.ws_idx];
+        let stayed = |live_tab: &Tab| -> HashMap<u32, PaneId> {
+            live_tab
+                .layout
+                .pane_ids()
+                .into_iter()
+                .filter_map(|id| {
+                    let raw = *raw_of.get(&ws.public_pane_number(id)?)?;
+                    (leaves.contains(&raw) && !snap.tabs[snap_idx].panes.contains_key(&raw))
+                        .then_some((raw, id))
+                })
+                .collect()
+        };
+        let tab_number = snap.public_tab_numbers.get(snap_idx).copied();
+        let (target, mut open) = ws
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, live_tab)| Some(live_tab.number) == tab_number)
+            .map(|(idx, live_tab)| (idx, stayed(live_tab)))
+            .find(|(_, open)| !open.is_empty())?;
+        let mut placed = Vec::new();
+        for raw in leaves.iter().copied() {
+            let Some(pane_id) = restored.get(&raw).copied() else {
+                continue;
+            };
+            let Some(state) = tab.panes.remove(&pane_id) else {
+                continue;
+            };
+            let at = crate::persist::reinsert_position(layout, raw, &|id| open.contains_key(&id));
+            let anchors: Vec<PaneId> = at
+                .anchors
+                .iter()
+                .filter_map(|id| open.get(id).copied())
+                .collect();
+            let direction = match at.direction {
+                DirectionSnapshot::Horizontal => ratatui::layout::Direction::Horizontal,
+                DirectionSnapshot::Vertical => ratatui::layout::Direction::Vertical,
+            };
+            let live_tab = &mut ws.tabs[target];
+            live_tab.layout.insert_pane_beside(
+                &anchors,
+                pane_id,
+                direction,
+                at.ratio,
+                at.pane_first,
+            );
+            live_tab.panes.insert(pane_id, state);
+            live_tab.zoomed = false;
+            ws.register_restored_pane(pane_id, numbers.remove(&pane_id));
+            open.insert(raw, pane_id);
+            placed.push(pane_id);
+        }
+        Some((target, placed))
     }
 
     /// Shows a restored pane's error with the command that would bring it
@@ -636,28 +746,135 @@ mod tests {
         super::super::test_support::shutdown_test_runtimes(&mut app);
     }
 
+    /// The tab's split tree as text, e.g. `H(R,V(A,B))`; panes not in `names` show as `?`.
+    fn shape(app: &App, ws_idx: usize, tab_idx: usize, names: &[(PaneId, &str)]) -> String {
+        fn walk(node: &crate::layout::Node, names: &[(PaneId, &str)]) -> String {
+            match node {
+                crate::layout::Node::Pane(id) => names
+                    .iter()
+                    .find(|(pane, _)| pane == id)
+                    .map_or("?", |(_, name)| name)
+                    .to_string(),
+                crate::layout::Node::Split {
+                    direction,
+                    first,
+                    second,
+                    ..
+                } => format!(
+                    "{}({},{})",
+                    if *direction == Direction::Horizontal {
+                        "H"
+                    } else {
+                        "V"
+                    },
+                    walk(first, names),
+                    walk(second, names)
+                ),
+            }
+        }
+        walk(
+            app.state.workspaces[ws_idx].tabs[tab_idx].layout.root(),
+            names,
+        )
+    }
+
+    fn terminal_id(app: &App, pane_id: PaneId) -> crate::terminal::TerminalId {
+        app.find_pane(pane_id)
+            .unwrap()
+            .1
+            .attached_terminal_id
+            .clone()
+    }
+
     #[tokio::test]
-    async fn partly_swept_panes_come_back_in_a_new_tab_without_the_panes_that_stayed() {
+    async fn partly_swept_panes_return_to_their_split_in_the_tab_they_came_from() {
         let mut busy = Workspace::test_new("busy");
         let idle_pane = busy.test_split(Direction::Horizontal);
+        let shell = busy.test_split(Direction::Vertical);
+        let mut app = app_with(vec![Workspace::test_new("current"), busy]);
+        let working = app.state.workspaces[1].tabs[0].root_pane;
+        set_agent(&mut app, working, AgentState::Working);
+        set_agent(&mut app, idle_pane, AgentState::Idle);
+        let stayed_terminals = (terminal_id(&app, working), terminal_id(&app, shell));
+        let workspace_id = app.public_workspace_id(1);
+        sweep_and_settle(&mut app);
+        assert_eq!(shape(&app, 1, 0, &[(working, "W"), (shell, "S")]), "H(W,S)");
+
+        let (_, done) = restore(&mut app, of(&workspace_id, false)).unwrap();
+
+        assert_eq!(
+            kinds_and_commands(&done[0]),
+            vec![(WorkspaceRestorePaneKind::AgentFresh, Some("claude".into()))]
+        );
+        assert!(done[0].panes[0].error.is_none(), "{done:?}");
+        let back = restored_pane(&app, 1, &done[0].panes[0]);
+        assert_eq!(app.state.workspaces[1].tabs.len(), 1, "no new tab");
+        assert_eq!(
+            shape(&app, 1, 0, &[(working, "W"), (shell, "S"), (back, "I")]),
+            "H(W,V(I,S))"
+        );
+        assert_eq!(
+            (terminal_id(&app, working), terminal_id(&app, shell)),
+            stayed_terminals,
+            "panes that stayed keep their terminals"
+        );
+        super::super::test_support::shutdown_test_runtimes(&mut app);
+    }
+
+    #[tokio::test]
+    async fn panes_whose_tab_closed_come_back_together_in_a_new_tab() {
+        let mut busy = Workspace::test_new("busy");
+        busy.test_split(Direction::Vertical);
+        busy.test_add_tab(Some("work"));
+        let mut app = app_with(vec![Workspace::test_new("current"), busy]);
+        let idle: Vec<PaneId> = app.state.workspaces[1].tabs[0].layout.pane_ids();
+        let working = app.state.workspaces[1].tabs[1].root_pane;
+        set_agent(&mut app, working, AgentState::Working);
+        for pane in &idle {
+            set_agent(&mut app, *pane, AgentState::Idle);
+        }
+        let workspace_id = app.public_workspace_id(1);
+        sweep_and_settle(&mut app);
+        assert_eq!(tab_names(&app, 1), vec![Some("work".into())]);
+
+        let (_, done) = restore(&mut app, of(&workspace_id, false)).unwrap();
+
+        assert_eq!(done[0].panes.len(), 2);
+        let back: Vec<PaneId> = done[0]
+            .panes
+            .iter()
+            .map(|pane| restored_pane(&app, 1, pane))
+            .collect();
+        assert_eq!(tab_names(&app, 1).len(), 2);
+        assert_eq!(app.state.workspaces[1].tabs[0].root_pane, working);
+        assert_eq!(
+            shape(&app, 1, 1, &[(back[0], "A"), (back[1], "B")]),
+            "V(A,B)"
+        );
+        super::super::test_support::shutdown_test_runtimes(&mut app);
+    }
+
+    /// A closed pane whose split sibling is gone by restore time goes back
+    /// beside the nearest pane of its recorded split that is still open.
+    #[tokio::test]
+    async fn a_pane_whose_split_sibling_closed_goes_beside_the_nearest_open_pane() {
+        let mut busy = Workspace::test_new("busy");
+        let shell = busy.test_split(Direction::Horizontal);
+        let idle_pane = busy.test_split(Direction::Vertical);
         let mut app = app_with(vec![Workspace::test_new("current"), busy]);
         let working = app.state.workspaces[1].tabs[0].root_pane;
         set_agent(&mut app, working, AgentState::Working);
         set_agent(&mut app, idle_pane, AgentState::Idle);
         let workspace_id = app.public_workspace_id(1);
         sweep_and_settle(&mut app);
+        app.state.workspaces[1].close_pane(shell);
+        assert_eq!(shape(&app, 1, 0, &[(working, "W")]), "W");
 
         let (_, done) = restore(&mut app, of(&workspace_id, false)).unwrap();
 
-        assert_eq!(done[0].mode, WorkspaceRestoreMode::Append);
-        assert_eq!(
-            kinds_and_commands(&done[0]),
-            vec![(WorkspaceRestorePaneKind::AgentFresh, Some("claude".into()))]
-        );
-        let ws = &app.state.workspaces[1];
-        assert_eq!(ws.tabs.len(), 2);
-        assert_eq!(ws.tabs[0].layout.pane_ids(), vec![working]);
-        assert_eq!(ws.tabs[1].layout.pane_ids().len(), 1);
+        let back = restored_pane(&app, 1, &done[0].panes[0]);
+        assert_eq!(app.state.workspaces[1].tabs.len(), 1);
+        assert_eq!(shape(&app, 1, 0, &[(working, "W"), (back, "I")]), "H(W,I)");
         super::super::test_support::shutdown_test_runtimes(&mut app);
     }
 }

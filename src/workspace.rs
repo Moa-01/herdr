@@ -989,11 +989,7 @@ impl Workspace {
             }
             self.next_public_tab_number = self.next_public_tab_number.max(tab.number + 1);
             for pane_id in tab.layout.pane_ids() {
-                let number = numbers
-                    .remove(&pane_id)
-                    .filter(|number| !self.public_pane_numbers.values().any(|n| n == number))
-                    .unwrap_or(self.next_public_pane_number);
-                self.register_new_pane_with_number(pane_id, number);
+                self.register_restored_pane(pane_id, numbers.remove(&pane_id));
             }
             self.tabs.insert(index + offset, tab);
         }
@@ -1001,6 +997,14 @@ impl Workspace {
             self.active_tab += count;
         }
         index..index + count
+    }
+
+    /// Registers a restored pane under its old public number unless in use.
+    pub(crate) fn register_restored_pane(&mut self, pane_id: PaneId, number: Option<usize>) {
+        let number = number
+            .filter(|number| !self.public_pane_numbers.values().any(|n| n == number))
+            .unwrap_or(self.next_public_pane_number);
+        self.register_new_pane_with_number(pane_id, number);
     }
 
     pub(crate) fn unregister_moved_pane(&mut self, pane_id: PaneId) {

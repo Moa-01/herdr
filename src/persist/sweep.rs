@@ -13,7 +13,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::io::{clear_path, save_json_to_path};
-use super::snapshot::{capture_workspace, LayoutSnapshot, WorkspaceSnapshot, SNAPSHOT_VERSION};
+use super::snapshot::{
+    capture_workspace, DirectionSnapshot, LayoutSnapshot, WorkspaceSnapshot, SNAPSHOT_VERSION,
+};
 use crate::layout::PaneId;
 use crate::terminal::{TerminalId, TerminalRuntimeRegistry, TerminalState};
 use crate::workspace::Workspace;
@@ -217,9 +219,7 @@ pub(crate) fn layout_panes(layout: &LayoutSnapshot) -> Vec<u32> {
 }
 
 /// Drops the leaves of each tab that the sweep left open, keeping the split
-/// positions of the closed panes.
-// ponytail: partial-sweep panes come back as their own tabs; ticket 05 puts
-// them back into their original tab when it still exists.
+/// positions of the closed panes (the layout of a tab restored as a new tab).
 pub(crate) fn keep_closed_panes(ws: &mut WorkspaceSnapshot) {
     for tab in &mut ws.tabs {
         let layout = std::mem::replace(&mut tab.layout, LayoutSnapshot::Pane(0));
@@ -227,6 +227,78 @@ pub(crate) fn keep_closed_panes(ws: &mut WorkspaceSnapshot) {
             LayoutSnapshot::Pane(tab.panes.keys().copied().next().unwrap_or(0)),
         );
     }
+}
+
+/// Where closed pane `pane` goes back into its tab: one side of its recorded
+/// split, beside the panes of the split's other side that are `open` now.
+/// When none of them is (the tab changed since the sweep), the next split up
+/// is used, and so on; at the top `anchors` is empty, meaning the whole tab.
+pub(crate) struct Reinsert {
+    pub direction: DirectionSnapshot,
+    pub ratio: f32,
+    pub pane_first: bool,
+    pub anchors: Vec<u32>,
+}
+
+pub(crate) fn reinsert_position(
+    layout: &LayoutSnapshot,
+    pane: u32,
+    open: &impl Fn(u32) -> bool,
+) -> Reinsert {
+    fn path_to<'a>(
+        node: &'a LayoutSnapshot,
+        pane: u32,
+        path: &mut Vec<(&'a LayoutSnapshot, bool)>,
+    ) -> bool {
+        match node {
+            LayoutSnapshot::Pane(id) => *id == pane,
+            LayoutSnapshot::Split { first, second, .. } => {
+                for (child, is_first) in [(first, true), (second, false)] {
+                    path.push((node, is_first));
+                    if path_to(child, pane, path) {
+                        return true;
+                    }
+                    path.pop();
+                }
+                false
+            }
+        }
+    }
+    let mut path = Vec::new();
+    path_to(layout, pane, &mut path);
+    let mut placement = Reinsert {
+        direction: DirectionSnapshot::Horizontal,
+        ratio: 0.5,
+        pane_first: false,
+        anchors: Vec::new(),
+    };
+    for (node, pane_first) in path.into_iter().rev() {
+        let LayoutSnapshot::Split {
+            direction,
+            ratio,
+            first,
+            second,
+        } = node
+        else {
+            continue;
+        };
+        let sibling = if pane_first { second } else { first };
+        let anchors: Vec<u32> = layout_panes(sibling)
+            .into_iter()
+            .filter(|id| open(*id))
+            .collect();
+        let found = !anchors.is_empty();
+        placement = Reinsert {
+            direction: *direction,
+            ratio: *ratio,
+            pane_first,
+            anchors,
+        };
+        if found {
+            break;
+        }
+    }
+    placement
 }
 
 fn prune_layout(layout: LayoutSnapshot, keep: &impl Fn(u32) -> bool) -> Option<LayoutSnapshot> {

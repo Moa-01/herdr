@@ -219,6 +219,42 @@ impl TileLayout {
         true
     }
 
+    /// Insert an existing pane id as one side of a new split around the
+    /// smallest subtree holding every `anchors` pane still in the layout (the
+    /// whole tree when none is). Focus is left untouched.
+    pub fn insert_pane_beside(
+        &mut self,
+        anchors: &[PaneId],
+        moved: PaneId,
+        direction: Direction,
+        ratio: f32,
+        moved_first: bool,
+    ) -> bool {
+        let ids = self.pane_ids();
+        if ids.contains(&moved) {
+            return false;
+        }
+        let anchors: Vec<PaneId> = anchors
+            .iter()
+            .copied()
+            .filter(|id| ids.contains(id))
+            .collect();
+        split_around(&mut self.root, &anchors, |old| {
+            let (first, second) = if moved_first {
+                (Node::Pane(moved), old)
+            } else {
+                (old, Node::Pane(moved))
+            };
+            Node::Split {
+                direction,
+                ratio: valid_split_ratio(ratio),
+                first: Box::new(first),
+                second: Box::new(second),
+            }
+        });
+        true
+    }
+
     /// Close the focused pane, returning focus to the pane it came from when
     /// that pane is still open. Returns false if it's the last pane.
     pub fn close_focused(&mut self) -> bool {
@@ -614,6 +650,25 @@ fn find_pane_mut(node: &mut Node, target: PaneId) -> Option<&mut Node> {
             find_pane_mut(first, target).or_else(|| find_pane_mut(second, target))
         }
     }
+}
+
+/// Replaces the smallest node holding all `anchors` (none: the root) with `build(node)`.
+fn split_around(node: &mut Node, anchors: &[PaneId], build: impl FnOnce(Node) -> Node) {
+    if let Node::Split { first, second, .. } = node {
+        let holds_all = |child: &Node| {
+            let mut ids = Vec::new();
+            collect_ids(child, &mut ids);
+            !anchors.is_empty() && anchors.iter().all(|anchor| ids.contains(anchor))
+        };
+        if holds_all(first) {
+            return split_around(first, anchors, build);
+        }
+        if holds_all(second) {
+            return split_around(second, anchors, build);
+        }
+    }
+    let old = std::mem::replace(node, Node::Pane(PaneId::from_raw(0)));
+    *node = build(old);
 }
 
 fn split_node(target: PaneId, direction: Direction, new_id: PaneId, split_ratio: f32) -> Node {

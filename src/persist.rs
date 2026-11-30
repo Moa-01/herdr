@@ -24,6 +24,6 @@ pub use self::snapshot::{
 };
 pub(crate) use self::sweep::{
     capture_sweep, delete_sweep_snapshot, keep_closed_panes, layout_panes, load_sweep_snapshot,
-    merge_sweep_snapshot, SweepSnapshot,
+    merge_sweep_snapshot, reinsert_position, SweepSnapshot,
 };
 pub(crate) use self::writer::SessionWriter;

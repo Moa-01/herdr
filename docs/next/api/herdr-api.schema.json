@@ -10797,7 +10797,7 @@
             },
             {
               "const": "append",
-              "description": "The workspace was used since its sweep: restored tabs go after the existing ones.",
+              "description": "The workspace was used since its sweep: panes go back into their tab\nwhen it is still open, other restored tabs go after the existing ones.",
               "type": "string"
             }
           ]

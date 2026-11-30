@@ -87,7 +87,8 @@ pub enum WorkspaceRestoreMode {
     /// The workspace holds only the pane its sweep kept: the original tabs
     /// come back in their original order, before that pane's tab.
     Rebuild,
-    /// The workspace was used since its sweep: restored tabs go after the existing ones.
+    /// The workspace was used since its sweep: panes go back into their tab
+    /// when it is still open, other restored tabs go after the existing ones.
     Append,
 }
 
