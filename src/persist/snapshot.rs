@@ -114,6 +114,10 @@ pub struct PaneSnapshot {
     /// Foreground command of a non-agent pane, captured only by a sweep.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command_argv: Option<Vec<String>>,
+    /// Agent label of an agent pane closed by a sweep, so restore can start
+    /// it fresh when it has no session reference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swept_agent: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -392,6 +396,7 @@ fn capture_tab(
                 agent_resume,
                 launch_argv,
                 command_argv: None,
+                swept_agent: None,
             },
         );
     }
@@ -712,6 +717,7 @@ mod tests {
                 agent_resume: None,
                 launch_argv: None,
                 command_argv: None,
+                swept_agent: None,
             },
         );
         panes.insert(
@@ -725,6 +731,7 @@ mod tests {
                 agent_resume: None,
                 launch_argv: None,
                 command_argv: None,
+                swept_agent: None,
             },
         );
 
@@ -1412,6 +1419,7 @@ mod tests {
                 agent_resume: None,
                 launch_argv: None,
                 command_argv: None,
+                swept_agent: None,
             },
         );
         panes.insert(
@@ -1427,6 +1435,7 @@ mod tests {
                 agent_resume: None,
                 launch_argv: None,
                 command_argv: None,
+                swept_agent: None,
             },
         );
 

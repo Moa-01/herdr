@@ -10,6 +10,7 @@ pub(crate) mod plugins;
 pub(super) mod responses;
 mod session;
 mod sweep;
+mod sweep_restore;
 mod tabs;
 mod workspaces;
 mod worktrees;
@@ -1085,6 +1086,9 @@ impl App {
             }
             Method::WorkspaceSweep(params) => {
                 return self.handle_workspace_sweep(request.id, params);
+            }
+            Method::WorkspaceRestore(params) => {
+                return self.handle_workspace_restore(request.id, params);
             }
             Method::WorktreeList(_) | Method::WorktreeOpen(_) => {
                 return responses::encode_error(

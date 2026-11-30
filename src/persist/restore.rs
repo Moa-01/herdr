@@ -49,7 +49,7 @@ type RestoredSession = (
     HashMap<TerminalId, TerminalState>,
     HashMap<TerminalId, TerminalRuntime>,
 );
-type RestoredWorkspace = (
+pub(crate) type RestoredWorkspace = (
     Workspace,
     Vec<TerminalState>,
     HashMap<TerminalId, TerminalRuntime>,
@@ -438,6 +438,68 @@ fn restore_workspace(
         .map(|workspace| (workspace, terminals, terminal_runtimes)),
         failed_imports,
     )
+}
+
+/// Builds the tabs of a sweep snapshot into a detached workspace. Agents get a
+/// pending resume plan; `notes` (keyed by tab index and snapshot pane id) are
+/// shown as the first line of a pane that starts without one.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn restore_sweep_workspace(
+    snap: &WorkspaceSnapshot,
+    notes: &HashMap<(usize, u32), String>,
+    rows: u16,
+    cols: u16,
+    scrollback_limit_bytes: usize,
+    shell_config: crate::pane::PaneShellConfig<'_>,
+    events: mpsc::Sender<AppEvent>,
+    render_notify: Arc<Notify>,
+    render_dirty: Arc<RenderSignal>,
+) -> Option<RestoredWorkspace> {
+    let history = WorkspaceHistorySnapshot {
+        tabs: (0..snap.tabs.len())
+            .map(|tab_idx| TabHistorySnapshot {
+                panes: notes
+                    .iter()
+                    .filter(|((idx, _), _)| *idx == tab_idx)
+                    .map(|((_, raw), note)| {
+                        let ansi = format!("\x1b[2m{note}\x1b[0m\r\n");
+                        (*raw, PaneHistorySnapshot { ansi, lines: 1 })
+                    })
+                    .collect(),
+            })
+            .collect(),
+    };
+    let runtime_context = RestoreRuntimeContext {
+        scrollback_limit_bytes,
+        shell_config,
+        resume_agents_on_restore: true,
+        events,
+        render_notify,
+        render_dirty,
+    };
+    restore_workspace(
+        snap,
+        Some(&history),
+        rows,
+        cols,
+        &runtime_context,
+        &mut HashSet::new(),
+        &mut HashMap::new(),
+    )
+    .0
+}
+
+/// The resume plan a session restore would use for this pane, if any.
+pub(crate) fn sweep_pane_resume_plan(
+    pane: &super::snapshot::PaneSnapshot,
+) -> Option<crate::agent_resume::AgentResumePlan> {
+    match saved_reported_resume(pane) {
+        Some(resume) => Some(reported_resume_from_snapshot(resume).plan(&pane.cwd)),
+        None => pane
+            .agent_session
+            .as_ref()
+            .and_then(|session| restore_plan_for_snapshot(session, true)),
+    }
 }
 
 fn unavailable_restored_terminal(
@@ -1555,6 +1617,7 @@ mod tests {
                             agent_resume: None,
                             launch_argv: None,
                             command_argv: None,
+                            swept_agent: None,
                         },
                     )]),
                     zoomed: false,
@@ -1638,6 +1701,7 @@ mod tests {
                                 agent_resume: None,
                                 launch_argv: None,
                                 command_argv: None,
+                                swept_agent: None,
                             },
                         ),
                         (
@@ -1651,6 +1715,7 @@ mod tests {
                                 agent_resume: None,
                                 launch_argv: None,
                                 command_argv: None,
+                                swept_agent: None,
                             },
                         ),
                     ]),
@@ -1706,6 +1771,7 @@ mod tests {
                     agent_resume: None,
                     launch_argv: None,
                     command_argv: None,
+                    swept_agent: None,
                 },
             )
         };
@@ -1723,6 +1789,7 @@ mod tests {
             agent_resume: None,
             launch_argv: None,
             command_argv: None,
+            swept_agent: None,
         };
         let snapshot = SessionSnapshot {
             version: super::super::snapshot::SNAPSHOT_VERSION,
@@ -1876,6 +1943,7 @@ mod tests {
                             agent_resume: None,
                             launch_argv: None,
                             command_argv: None,
+                            swept_agent: None,
                         },
                     )]),
                     zoomed: false,
@@ -2183,6 +2251,7 @@ mod tests {
                 agent_resume: None,
                 launch_argv: None,
                 command_argv: None,
+                swept_agent: None,
             },
         );
         let mut history = SessionHistorySnapshot {

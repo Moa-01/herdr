@@ -968,6 +968,41 @@ impl Workspace {
         self.tabs.len() - 1
     }
 
+    /// Moves the tabs of a detached restored workspace into this one at
+    /// `index`, keeping their public tab and pane numbers unless one is in use
+    /// here. The active tab stays the same tab. Returns the moved tabs' indices.
+    pub(crate) fn adopt_restored_tabs(
+        &mut self,
+        restored: Workspace,
+        index: usize,
+    ) -> std::ops::Range<usize> {
+        let index = index.min(self.tabs.len());
+        let count = restored.tabs.len();
+        let mut numbers = restored.public_pane_numbers;
+        for (offset, mut tab) in restored.tabs.into_iter().enumerate() {
+            if self
+                .tabs
+                .iter()
+                .any(|existing| existing.number == tab.number)
+            {
+                tab.number = self.next_public_tab_number;
+            }
+            self.next_public_tab_number = self.next_public_tab_number.max(tab.number + 1);
+            for pane_id in tab.layout.pane_ids() {
+                let number = numbers
+                    .remove(&pane_id)
+                    .filter(|number| !self.public_pane_numbers.values().any(|n| n == number))
+                    .unwrap_or(self.next_public_pane_number);
+                self.register_new_pane_with_number(pane_id, number);
+            }
+            self.tabs.insert(index + offset, tab);
+        }
+        if !self.tabs.is_empty() && index <= self.active_tab && self.tabs.len() > count {
+            self.active_tab += count;
+        }
+        index..index + count
+    }
+
     pub(crate) fn unregister_moved_pane(&mut self, pane_id: PaneId) {
         self.unregister_pane(pane_id);
     }

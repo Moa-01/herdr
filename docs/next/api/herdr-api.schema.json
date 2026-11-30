@@ -4512,6 +4512,27 @@
           ],
           "type": "object"
         },
+        "WorkspaceRestoreParams": {
+          "description": "Parameters for `workspace.restore`.",
+          "properties": {
+            "all": {
+              "description": "Restore every workspace that has a sweep snapshot.",
+              "type": "boolean"
+            },
+            "dry_run": {
+              "description": "Return the plan without changing anything.",
+              "type": "boolean"
+            },
+            "workspace_id": {
+              "description": "Workspace to restore; defaults to the current workspace.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
         "WorkspaceSweepParams": {
           "description": "Parameters for `workspace.sweep`.",
           "properties": {
@@ -6342,6 +6363,22 @@
             },
             "params": {
               "$ref": "#/schemas/request/$defs/WorkspaceSweepParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "workspace.restore",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/WorkspaceRestoreParams"
             }
           },
           "required": [
@@ -9337,6 +9374,30 @@
               "type": "object"
             },
             {
+              "description": "Plan (dry run) or outcome of `workspace.restore`.",
+              "properties": {
+                "dry_run": {
+                  "type": "boolean"
+                },
+                "type": {
+                  "const": "workspace_restore",
+                  "type": "string"
+                },
+                "workspaces": {
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/WorkspaceRestoreEntry"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "type",
+                "dry_run",
+                "workspaces"
+              ],
+              "type": "object"
+            },
+            {
               "properties": {
                 "source": {
                   "$ref": "#/schemas/success_response/$defs/WorktreeSourceInfo"
@@ -10698,6 +10759,117 @@
             "agent_status"
           ],
           "type": "object"
+        },
+        "WorkspaceRestoreEntry": {
+          "description": "One workspace in a restore plan or outcome.",
+          "properties": {
+            "label": {
+              "type": "string"
+            },
+            "mode": {
+              "$ref": "#/schemas/success_response/$defs/WorkspaceRestoreMode"
+            },
+            "panes": {
+              "items": {
+                "$ref": "#/schemas/success_response/$defs/WorkspaceRestorePane"
+              },
+              "type": "array"
+            },
+            "workspace_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "workspace_id",
+            "label",
+            "mode",
+            "panes"
+          ],
+          "type": "object"
+        },
+        "WorkspaceRestoreMode": {
+          "description": "Where restored tabs go.",
+          "oneOf": [
+            {
+              "const": "rebuild",
+              "description": "The workspace holds only the pane its sweep kept: the original tabs\ncome back in their original order, before that pane's tab.",
+              "type": "string"
+            },
+            {
+              "const": "append",
+              "description": "The workspace was used since its sweep: restored tabs go after the existing ones.",
+              "type": "string"
+            }
+          ]
+        },
+        "WorkspaceRestorePane": {
+          "description": "One pane in a restore plan or outcome.",
+          "properties": {
+            "command": {
+              "description": "Command the pane runs in its shell; absent for a plain shell.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "cwd": {
+              "type": "string"
+            },
+            "error": {
+              "description": "Why the pane could not be restored; the pane shows it with `command`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "$ref": "#/schemas/success_response/$defs/WorkspaceRestorePaneKind"
+            },
+            "note": {
+              "description": "One-line note shown in the pane.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "pane_id": {
+              "description": "The restored pane; absent in a dry run.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "cwd"
+          ],
+          "type": "object"
+        },
+        "WorkspaceRestorePaneKind": {
+          "description": "What a restored pane starts with.",
+          "oneOf": [
+            {
+              "const": "agent_resume",
+              "description": "An agent resumed from its saved session.",
+              "type": "string"
+            },
+            {
+              "const": "agent_fresh",
+              "description": "An agent without a session reference, started fresh with its launch command.",
+              "type": "string"
+            },
+            {
+              "const": "command",
+              "description": "A pane that re-runs its captured command.",
+              "type": "string"
+            },
+            {
+              "const": "shell",
+              "description": "A plain shell.",
+              "type": "string"
+            }
+          ]
         },
         "WorkspaceSweepEntry": {
           "description": "One workspace in a sweep plan or outcome.",

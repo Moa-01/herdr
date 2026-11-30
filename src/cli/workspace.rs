@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use crate::api::schema::{
     Method, Request, WorkspaceCreateParams, WorkspaceRenameParams, WorkspaceReportMetadataParams,
+    WorkspaceRestoreEntry, WorkspaceRestoreMode, WorkspaceRestorePaneKind, WorkspaceRestoreParams,
     WorkspaceSweepEntry, WorkspaceSweepKind, WorkspaceSweepParams,
 };
 
@@ -20,6 +21,7 @@ pub(super) fn run_workspace_command(args: &[String]) -> std::io::Result<i32> {
         "report-metadata" => workspace_report_metadata(&args[1..]),
         "close" => workspace_close(&args[1..]),
         "sweep" => workspace_sweep(&args[1..]),
+        "restore" => workspace_restore(&args[1..]),
         "help" | "--help" | "-h" => {
             print_workspace_help();
             Ok(0)
@@ -253,6 +255,7 @@ fn print_workspace_help() {
     eprintln!("  herdr workspace report-metadata <workspace_id> --source ID [--token NAME=VALUE] [--clear-token NAME] [--seq N] [--ttl-ms N]");
     eprintln!("  herdr workspace close <workspace_id> [--group]");
     eprintln!("  {WORKSPACE_SWEEP_USAGE}");
+    eprintln!("  {WORKSPACE_RESTORE_USAGE}");
 }
 
 const WORKSPACE_SWEEP_USAGE: &str =
@@ -384,12 +387,156 @@ fn describe_sweep_plan(workspaces: &[WorkspaceSweepEntry]) -> String {
     text
 }
 
+const WORKSPACE_RESTORE_USAGE: &str = "herdr workspace restore [--all] [--yes]";
+
+/// `(all, yes)`.
+fn parse_restore_args(args: &[String]) -> Result<(bool, bool), String> {
+    let (mut all, mut yes) = (false, false);
+    for arg in args {
+        match arg.as_str() {
+            "--all" => all = true,
+            "--yes" | "-y" => yes = true,
+            other => {
+                return Err(format!(
+                    "unknown option: {other}\nusage: {WORKSPACE_RESTORE_USAGE}"
+                ))
+            }
+        }
+    }
+    Ok((all, yes))
+}
+
+/// Runs the dry run, lists the commands it will run, asks, then restores.
+fn workspace_restore(args: &[String]) -> std::io::Result<i32> {
+    use std::io::IsTerminal;
+
+    let (all, yes) = match parse_restore_args(args) {
+        Ok(parsed) => parsed,
+        Err(err) => {
+            eprintln!("{err}");
+            return Ok(2);
+        }
+    };
+    let params = |dry_run| WorkspaceRestoreParams {
+        workspace_id: None,
+        all,
+        dry_run,
+    };
+    let plan = super::send_request(&Request {
+        id: "cli:workspace:restore:plan".into(),
+        method: Method::WorkspaceRestore(params(true)),
+    })?;
+    if plan.get("error").is_some() {
+        return super::print_response(&plan);
+    }
+    let workspaces: Vec<WorkspaceRestoreEntry> = plan
+        .pointer("/result/workspaces")
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(std::io::Error::other)?
+        .unwrap_or_default();
+    if workspaces.is_empty() {
+        eprintln!("nothing to restore");
+        return Ok(0);
+    }
+    eprint!("{}", describe_restore_plan(&workspaces));
+    if !yes {
+        if !std::io::stdin().is_terminal() {
+            eprintln!("workspace restore requires --yes when stdin is not interactive");
+            return Ok(2);
+        }
+        if !super::plugin::confirm("restore and run these commands?")? {
+            eprintln!("restore aborted");
+            return Ok(1);
+        }
+    }
+    super::print_response(&super::send_request(&Request {
+        id: "cli:workspace:restore".into(),
+        method: Method::WorkspaceRestore(params(false)),
+    })?)
+}
+
+fn describe_restore_plan(workspaces: &[WorkspaceRestoreEntry]) -> String {
+    let mut text = String::new();
+    for entry in workspaces {
+        let mode = match entry.mode {
+            WorkspaceRestoreMode::Rebuild => "rebuild its tabs",
+            WorkspaceRestoreMode::Append => "add its tabs after the current ones",
+        };
+        text.push_str(&format!(
+            "restore {} ({}): {mode}, {} pane(s)\n",
+            entry.label,
+            entry.workspace_id,
+            entry.panes.len()
+        ));
+        for pane in &entry.panes {
+            let what = match pane.kind {
+                WorkspaceRestorePaneKind::AgentResume => "resume agent",
+                WorkspaceRestorePaneKind::AgentFresh => "start agent fresh (no saved session)",
+                WorkspaceRestorePaneKind::Command => "run",
+                WorkspaceRestorePaneKind::Shell => "shell",
+            };
+            text.push_str(&format!("  {}: {what}", pane.cwd));
+            if let Some(command) = &pane.command {
+                text.push_str(&format!(": {command}"));
+            }
+            text.push('\n');
+        }
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::schema::WorkspaceRestorePane;
 
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| value.to_string()).collect()
+    }
+
+    #[test]
+    fn restore_args_parse_flags_and_reject_unknown_options() {
+        assert_eq!(
+            parse_restore_args(&args(&["--all", "-y"])),
+            Ok((true, true))
+        );
+        assert_eq!(parse_restore_args(&args(&[])), Ok((false, false)));
+        assert!(parse_restore_args(&args(&["--force"])).is_err());
+    }
+
+    #[test]
+    fn restore_plan_lists_every_command_it_will_run() {
+        let pane = |kind, command: Option<&str>| WorkspaceRestorePane {
+            kind,
+            cwd: "/src".into(),
+            command: command.map(str::to_string),
+            note: None,
+            pane_id: None,
+            error: None,
+        };
+        let text = describe_restore_plan(&[WorkspaceRestoreEntry {
+            workspace_id: "w1".into(),
+            label: "api".into(),
+            mode: WorkspaceRestoreMode::Rebuild,
+            panes: vec![
+                pane(
+                    WorkspaceRestorePaneKind::AgentResume,
+                    Some("claude --resume s1"),
+                ),
+                pane(WorkspaceRestorePaneKind::Command, Some("npm run dev")),
+                pane(WorkspaceRestorePaneKind::Shell, None),
+            ],
+        }]);
+
+        assert!(text.contains("api (w1)"), "{text}");
+        assert!(
+            text.contains("/src: resume agent: claude --resume s1"),
+            "{text}"
+        );
+        assert!(text.contains("/src: run: npm run dev"), "{text}");
+        assert!(text.contains("/src: shell\n"), "{text}");
     }
 
     #[test]

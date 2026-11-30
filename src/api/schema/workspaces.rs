@@ -66,6 +66,73 @@ pub struct WorkspaceSweepEntry {
     pub fresh_pane_id: Option<String>,
 }
 
+/// Parameters for `workspace.restore`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct WorkspaceRestoreParams {
+    /// Workspace to restore; defaults to the current workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
+    /// Restore every workspace that has a sweep snapshot.
+    #[serde(default, skip_serializing_if = "super::is_false")]
+    pub all: bool,
+    /// Return the plan without changing anything.
+    #[serde(default, skip_serializing_if = "super::is_false")]
+    pub dry_run: bool,
+}
+
+/// Where restored tabs go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceRestoreMode {
+    /// The workspace holds only the pane its sweep kept: the original tabs
+    /// come back in their original order, before that pane's tab.
+    Rebuild,
+    /// The workspace was used since its sweep: restored tabs go after the existing ones.
+    Append,
+}
+
+/// What a restored pane starts with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceRestorePaneKind {
+    /// An agent resumed from its saved session.
+    AgentResume,
+    /// An agent without a session reference, started fresh with its launch command.
+    AgentFresh,
+    /// A pane that re-runs its captured command.
+    Command,
+    /// A plain shell.
+    Shell,
+}
+
+/// One pane in a restore plan or outcome.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct WorkspaceRestorePane {
+    pub kind: WorkspaceRestorePaneKind,
+    pub cwd: String,
+    /// Command the pane runs in its shell; absent for a plain shell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// One-line note shown in the pane.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// The restored pane; absent in a dry run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane_id: Option<String>,
+    /// Why the pane could not be restored; the pane shows it with `command`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// One workspace in a restore plan or outcome.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct WorkspaceRestoreEntry {
+    pub workspace_id: String,
+    pub label: String,
+    pub mode: WorkspaceRestoreMode,
+    pub panes: Vec<WorkspaceRestorePane>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct WorkspaceRenameParams {
     pub workspace_id: String,

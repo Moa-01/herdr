@@ -251,6 +251,8 @@ pub enum Method {
     PluginPaneClose(PluginPaneCloseParams),
     #[serde(rename = "workspace.sweep")]
     WorkspaceSweep(WorkspaceSweepParams),
+    #[serde(rename = "workspace.restore")]
+    WorkspaceRestore(WorkspaceRestoreParams),
 }
 
 #[cfg(test)]

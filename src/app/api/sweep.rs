@@ -125,12 +125,17 @@ impl App {
             .close
             .iter()
             .map(|(pane_id, is_agent)| {
-                let command = if *is_agent {
-                    None
+                if *is_agent {
+                    let agent = self
+                        .find_pane(*pane_id)
+                        .and_then(|(_, pane)| self.state.terminals.get(&pane.attached_terminal_id))
+                        .and_then(|terminal| terminal.effective_agent_label())
+                        .map(str::to_string);
+                    (*pane_id, None, agent)
                 } else {
-                    self.pane_foreground_command(planned.ws_idx, *pane_id)
-                };
-                (*pane_id, command)
+                    let command = self.pane_foreground_command(planned.ws_idx, *pane_id);
+                    (*pane_id, command, None)
+                }
             })
             .collect();
         crate::persist::capture_sweep(
@@ -187,7 +192,7 @@ impl App {
         }
     }
 
-    fn pane_holds_agent(&self, pane_id: PaneId) -> bool {
+    pub(super) fn pane_holds_agent(&self, pane_id: PaneId) -> bool {
         self.find_pane(pane_id)
             .and_then(|(_, pane)| self.state.terminals.get(&pane.attached_terminal_id))
             .is_some_and(|terminal| terminal.effective_agent_label().is_some())

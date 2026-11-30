@@ -25,13 +25,17 @@ pub(crate) struct SweepSnapshot {
     pub workspace: WorkspaceSnapshot,
 }
 
+/// A pane a sweep closes: its id, foreground command and agent label.
+pub(crate) type SweptPane = (PaneId, Option<Vec<String>>, Option<String>);
+
 /// Captures the tabs of `ws` that hold a pane in `closing`, keeping only the
-/// closing panes, each with its foreground command when it has one.
+/// closing panes, each with its foreground command when it has one and its
+/// agent label when it holds an agent.
 pub(crate) fn capture_sweep(
     ws: &Workspace,
     terminals: &std::collections::HashMap<TerminalId, TerminalState>,
     terminal_runtimes: &TerminalRuntimeRegistry,
-    closing: &[(PaneId, Option<Vec<String>>)],
+    closing: &[SweptPane],
 ) -> SweepSnapshot {
     let mut workspace = capture_workspace(ws, terminals, terminal_runtimes);
     let tabs = std::mem::take(&mut workspace.tabs);
@@ -40,10 +44,11 @@ pub(crate) fn capture_sweep(
     workspace.active_tab = 0;
     for (index, (mut tab, number)) in tabs.into_iter().zip(numbers).enumerate() {
         tab.panes.retain(|raw, pane| {
-            let Some((_, command)) = closing.iter().find(|(id, _)| id.raw() == *raw) else {
+            let Some((_, command, agent)) = closing.iter().find(|(id, ..)| id.raw() == *raw) else {
                 return false;
             };
             pane.command_argv = command.clone();
+            pane.swept_agent = agent.clone();
             true
         });
         if tab.panes.is_empty() {
@@ -191,7 +196,6 @@ pub(crate) fn merge_sweep_snapshot(
     save_sweep_snapshot(dir, workspace_id, &merged)
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // ponytail: restore (ticket 04) calls it
 pub(crate) fn delete_sweep_snapshot(dir: &Path, workspace_id: &str) -> std::io::Result<()> {
     clear_path(&sweep_snapshot_path(dir, workspace_id).ok_or_else(|| bad_id(workspace_id))?)
 }
@@ -200,7 +204,8 @@ fn layout_has_pane(layout: &LayoutSnapshot, id: u32) -> bool {
     layout_panes(layout).contains(&id)
 }
 
-fn layout_panes(layout: &LayoutSnapshot) -> Vec<u32> {
+/// Leaf pane ids of a split tree, in layout order.
+pub(crate) fn layout_panes(layout: &LayoutSnapshot) -> Vec<u32> {
     match layout {
         LayoutSnapshot::Pane(pane) => vec![*pane],
         LayoutSnapshot::Split { first, second, .. } => {
@@ -208,6 +213,40 @@ fn layout_panes(layout: &LayoutSnapshot) -> Vec<u32> {
             panes.extend(layout_panes(second));
             panes
         }
+    }
+}
+
+/// Drops the leaves of each tab that the sweep left open, keeping the split
+/// positions of the closed panes.
+// ponytail: partial-sweep panes come back as their own tabs; ticket 05 puts
+// them back into their original tab when it still exists.
+pub(crate) fn keep_closed_panes(ws: &mut WorkspaceSnapshot) {
+    for tab in &mut ws.tabs {
+        let layout = std::mem::replace(&mut tab.layout, LayoutSnapshot::Pane(0));
+        tab.layout = prune_layout(layout, &|id| tab.panes.contains_key(&id)).unwrap_or(
+            LayoutSnapshot::Pane(tab.panes.keys().copied().next().unwrap_or(0)),
+        );
+    }
+}
+
+fn prune_layout(layout: LayoutSnapshot, keep: &impl Fn(u32) -> bool) -> Option<LayoutSnapshot> {
+    match layout {
+        LayoutSnapshot::Pane(id) => keep(id).then_some(LayoutSnapshot::Pane(id)),
+        LayoutSnapshot::Split {
+            direction,
+            ratio,
+            first,
+            second,
+        } => match (prune_layout(*first, keep), prune_layout(*second, keep)) {
+            (Some(first), Some(second)) => Some(LayoutSnapshot::Split {
+                direction,
+                ratio,
+                first: Box::new(first),
+                second: Box::new(second),
+            }),
+            (Some(one), None) | (None, Some(one)) => Some(one),
+            (None, None) => None,
+        },
     }
 }
 
@@ -250,6 +289,7 @@ mod tests {
             agent_resume: None,
             launch_argv: None,
             command_argv: Some(vec!["npm".into(), "run".into(), "dev".into()]),
+            swept_agent: None,
         }
     }
 

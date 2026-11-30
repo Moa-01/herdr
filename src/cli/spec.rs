@@ -239,6 +239,17 @@ fn workspace_command() -> Command {
                         .action(ArgAction::SetTrue),
                 ),
         )
+        .subcommand(
+            Command::new("restore")
+                .about("Rebuild swept workspaces from their sweep snapshots")
+                .arg(flag("all"))
+                .arg(
+                    Arg::new("yes")
+                        .short('y')
+                        .long("yes")
+                        .action(ArgAction::SetTrue),
+                ),
+        )
 }
 
 fn worktree_command() -> Command {

@@ -628,6 +628,7 @@ pub(crate) fn api_method_name(method: &Method) -> &'static str {
         Method::WorkspaceReportMetadata(_) => "workspace.report_metadata",
         Method::WorkspaceClose(_) => "workspace.close",
         Method::WorkspaceSweep(_) => "workspace.sweep",
+        Method::WorkspaceRestore(_) => "workspace.restore",
         Method::WorktreeList(_) => "worktree.list",
         Method::WorktreeCreate(_) => "worktree.create",
         Method::WorktreeOpen(_) => "worktree.open",
