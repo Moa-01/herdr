@@ -111,6 +111,9 @@ pub struct PaneSnapshot {
     pub agent_resume: Option<PaneAgentResumeSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_argv: Option<Vec<String>>,
+    /// Foreground command of a non-agent pane, captured only by a sweep.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command_argv: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -284,7 +287,7 @@ pub fn capture(
     }
 }
 
-fn capture_workspace(
+pub(super) fn capture_workspace(
     ws: &Workspace,
     terminals: &std::collections::HashMap<
         crate::terminal::TerminalId,
@@ -388,6 +391,7 @@ fn capture_tab(
                 agent_session,
                 agent_resume,
                 launch_argv,
+                command_argv: None,
             },
         );
     }
@@ -707,6 +711,7 @@ mod tests {
                 agent_session: None,
                 agent_resume: None,
                 launch_argv: None,
+                command_argv: None,
             },
         );
         panes.insert(
@@ -719,6 +724,7 @@ mod tests {
                 agent_session: None,
                 agent_resume: None,
                 launch_argv: None,
+                command_argv: None,
             },
         );
 
@@ -1405,6 +1411,7 @@ mod tests {
                 agent_session: None,
                 agent_resume: None,
                 launch_argv: None,
+                command_argv: None,
             },
         );
         panes.insert(
@@ -1419,6 +1426,7 @@ mod tests {
                 agent_session: None,
                 agent_resume: None,
                 launch_argv: None,
+                command_argv: None,
             },
         );
 

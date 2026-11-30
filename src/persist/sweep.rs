@@ -1,0 +1,317 @@
+//! Sweep snapshots: what a sweep closed in one workspace, kept on disk until
+//! a restore brings it back.
+//!
+//! Stored as `sweep-<workspace id>.json` next to `session.json`. The file
+//! reuses the session shapes: `workspace.tabs` holds every tab the sweep
+//! touched with its whole split tree as it was at sweep time, and `panes`
+//! holds only the panes the sweep closed. A full sweep closes every leaf; in a
+//! partial sweep the leaves missing from `panes` are panes that stayed open.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use super::io::{clear_path, save_json_to_path};
+use super::snapshot::{capture_workspace, LayoutSnapshot, WorkspaceSnapshot, SNAPSHOT_VERSION};
+use crate::layout::PaneId;
+use crate::terminal::{TerminalId, TerminalRuntimeRegistry, TerminalState};
+use crate::workspace::Workspace;
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct SweepSnapshot {
+    #[serde(default)]
+    pub version: u32,
+    pub workspace: WorkspaceSnapshot,
+}
+
+/// Captures the tabs of `ws` that hold a pane in `closing`, keeping only the
+/// closing panes, each with its foreground command when it has one.
+pub(crate) fn capture_sweep(
+    ws: &Workspace,
+    terminals: &std::collections::HashMap<TerminalId, TerminalState>,
+    terminal_runtimes: &TerminalRuntimeRegistry,
+    closing: &[(PaneId, Option<Vec<String>>)],
+) -> SweepSnapshot {
+    let mut workspace = capture_workspace(ws, terminals, terminal_runtimes);
+    let tabs = std::mem::take(&mut workspace.tabs);
+    let numbers = std::mem::take(&mut workspace.public_tab_numbers);
+    let active = workspace.active_tab;
+    workspace.active_tab = 0;
+    for (index, (mut tab, number)) in tabs.into_iter().zip(numbers).enumerate() {
+        tab.panes.retain(|raw, pane| {
+            let Some((_, command)) = closing.iter().find(|(id, _)| id.raw() == *raw) else {
+                return false;
+            };
+            pane.command_argv = command.clone();
+            true
+        });
+        if tab.panes.is_empty() {
+            continue;
+        }
+        if index == active {
+            workspace.active_tab = workspace.tabs.len();
+        }
+        workspace.tabs.push(tab);
+        workspace.public_tab_numbers.push(number);
+    }
+    SweepSnapshot {
+        version: SNAPSHOT_VERSION,
+        workspace,
+    }
+}
+
+pub(crate) fn sweep_snapshot_path(dir: &Path, workspace_id: &str) -> Option<PathBuf> {
+    // Ids come from callers; refuse anything that could leave `dir`.
+    (!workspace_id.is_empty() && workspace_id.chars().all(|c| c.is_ascii_alphanumeric()))
+        .then(|| dir.join(format!("sweep-{workspace_id}.json")))
+}
+
+fn bad_id(workspace_id: &str) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        format!("invalid workspace id {workspace_id:?}"),
+    )
+}
+
+pub(crate) fn save_sweep_snapshot(
+    dir: &Path,
+    workspace_id: &str,
+    snapshot: &SweepSnapshot,
+) -> std::io::Result<()> {
+    let path = sweep_snapshot_path(dir, workspace_id).ok_or_else(|| bad_id(workspace_id))?;
+    save_json_to_path(&path, snapshot)
+}
+
+pub(crate) fn load_sweep_snapshot(dir: &Path, workspace_id: &str) -> Option<SweepSnapshot> {
+    let path = sweep_snapshot_path(dir, workspace_id)?;
+    let content = match std::fs::read_to_string(&path) {
+        Ok(content) => content,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(err) => {
+            tracing::warn!(path = %path.display(), err = %err, "failed to read sweep snapshot");
+            return None;
+        }
+    };
+    match serde_json::from_str::<SweepSnapshot>(&content) {
+        Ok(snapshot) if snapshot.version <= SNAPSHOT_VERSION => Some(snapshot),
+        Ok(snapshot) => {
+            tracing::warn!(path = %path.display(), file_version = snapshot.version,
+                "sweep snapshot is from a newer herdr version, ignoring");
+            None
+        }
+        Err(err) => {
+            tracing::warn!(path = %path.display(), err = %err, "failed to parse sweep snapshot, ignoring");
+            None
+        }
+    }
+}
+
+/// Saves `new`, merged into the workspace's existing snapshot when it has one.
+/// A tab already in the snapshot gains the newly closed panes when its stored
+/// split tree still holds them; otherwise the tab is added as its own entry.
+pub(crate) fn merge_sweep_snapshot(
+    dir: &Path,
+    workspace_id: &str,
+    new: SweepSnapshot,
+) -> std::io::Result<()> {
+    let Some(mut merged) = load_sweep_snapshot(dir, workspace_id) else {
+        return save_sweep_snapshot(dir, workspace_id, &new);
+    };
+    let ws = &mut merged.workspace;
+    for (tab, number) in new
+        .workspace
+        .tabs
+        .into_iter()
+        .zip(new.workspace.public_tab_numbers)
+    {
+        let existing = ws
+            .public_tab_numbers
+            .iter()
+            .zip(ws.tabs.iter_mut())
+            .find(|(n, old)| {
+                **n == number && tab.panes.keys().all(|id| layout_has_pane(&old.layout, *id))
+            })
+            .map(|(_, old)| old);
+        match existing {
+            Some(old) => old.panes.extend(tab.panes),
+            None => {
+                ws.tabs.push(tab);
+                ws.public_tab_numbers.push(number);
+            }
+        }
+    }
+    ws.public_pane_numbers
+        .extend(new.workspace.public_pane_numbers);
+    save_sweep_snapshot(dir, workspace_id, &merged)
+}
+
+#[cfg_attr(not(test), allow(dead_code))] // ponytail: restore (ticket 04) calls it
+pub(crate) fn delete_sweep_snapshot(dir: &Path, workspace_id: &str) -> std::io::Result<()> {
+    clear_path(&sweep_snapshot_path(dir, workspace_id).ok_or_else(|| bad_id(workspace_id))?)
+}
+
+fn layout_has_pane(layout: &LayoutSnapshot, id: u32) -> bool {
+    match layout {
+        LayoutSnapshot::Pane(pane) => *pane == id,
+        LayoutSnapshot::Split { first, second, .. } => {
+            layout_has_pane(first, id) || layout_has_pane(second, id)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::persist::snapshot::{LayoutSnapshot, PaneSnapshot, TabSnapshot, WorkspaceSnapshot};
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "herdr-sweep-tests-{}-{}-{}",
+            name,
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ))
+    }
+
+    fn pane(cwd: &str) -> PaneSnapshot {
+        PaneSnapshot {
+            cwd: cwd.into(),
+            label: None,
+            agent_name: None,
+            managed_agent_kind: None,
+            agent_session: None,
+            agent_resume: None,
+            launch_argv: None,
+            command_argv: Some(vec!["npm".into(), "run".into(), "dev".into()]),
+        }
+    }
+
+    /// One tab with a two-pane split; `closed` lists the panes the sweep closed.
+    fn tab(closed: &[u32]) -> TabSnapshot {
+        TabSnapshot {
+            custom_name: Some("work".into()),
+            layout: LayoutSnapshot::Split {
+                direction: crate::persist::DirectionSnapshot::Horizontal,
+                ratio: 0.3,
+                first: Box::new(LayoutSnapshot::Pane(1)),
+                second: Box::new(LayoutSnapshot::Pane(2)),
+            },
+            panes: closed
+                .iter()
+                .map(|id| (*id, pane(&format!("/src/{id}"))))
+                .collect(),
+            zoomed: false,
+            focused: Some(1),
+            root_pane: Some(1),
+        }
+    }
+
+    fn snapshot(tabs: Vec<(usize, TabSnapshot)>) -> SweepSnapshot {
+        let (numbers, tabs) = tabs.into_iter().unzip();
+        SweepSnapshot {
+            version: SNAPSHOT_VERSION,
+            workspace: WorkspaceSnapshot {
+                id: Some("w1".into()),
+                custom_name: None,
+                identity_cwd: "/src".into(),
+                worktree_space: None,
+                public_pane_numbers: HashMap::from([(1, 1), (2, 2)]),
+                next_public_pane_number: 3,
+                public_tab_numbers: numbers,
+                next_public_tab_number: 3,
+                tabs,
+                active_tab: 0,
+            },
+        }
+    }
+
+    fn closed_panes(snapshot: &SweepSnapshot) -> Vec<(usize, Vec<u32>)> {
+        let ws = &snapshot.workspace;
+        ws.public_tab_numbers
+            .iter()
+            .zip(&ws.tabs)
+            .map(|(number, tab)| {
+                let mut ids: Vec<_> = tab.panes.keys().copied().collect();
+                ids.sort();
+                (*number, ids)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn saved_snapshot_loads_back() {
+        let dir = temp_dir("round-trip");
+        save_sweep_snapshot(&dir, "w1", &snapshot(vec![(1, tab(&[1, 2]))])).unwrap();
+
+        let loaded = load_sweep_snapshot(&dir, "w1").expect("snapshot");
+
+        assert_eq!(closed_panes(&loaded), vec![(1, vec![1, 2])]);
+        let tab = &loaded.workspace.tabs[0];
+        assert_eq!(tab.custom_name.as_deref(), Some("work"));
+        assert!(matches!(tab.layout, LayoutSnapshot::Split { ratio, .. } if ratio == 0.3));
+        assert_eq!(
+            tab.panes[&2].command_argv,
+            Some(vec!["npm".into(), "run".into(), "dev".into()])
+        );
+        assert!(dir.join("sweep-w1.json").exists(), "next to session.json");
+        assert!(load_sweep_snapshot(&dir, "w2").is_none());
+    }
+
+    #[test]
+    fn merge_adds_new_closures_to_the_existing_snapshot() {
+        let dir = temp_dir("merge");
+        merge_sweep_snapshot(&dir, "w1", snapshot(vec![(1, tab(&[2]))])).unwrap();
+
+        merge_sweep_snapshot(
+            &dir,
+            "w1",
+            snapshot(vec![(1, tab(&[1])), (2, tab(&[1, 2]))]),
+        )
+        .unwrap();
+
+        let loaded = load_sweep_snapshot(&dir, "w1").unwrap();
+        assert_eq!(
+            closed_panes(&loaded),
+            vec![(1, vec![1, 2]), (2, vec![1, 2])]
+        );
+    }
+
+    #[test]
+    fn merge_keeps_a_changed_tab_as_its_own_entry() {
+        let dir = temp_dir("merge-changed");
+        merge_sweep_snapshot(&dir, "w1", snapshot(vec![(1, tab(&[2]))])).unwrap();
+        let mut changed = tab(&[]);
+        changed.layout = LayoutSnapshot::Pane(7);
+        changed.panes.insert(7, pane("/src/7"));
+
+        merge_sweep_snapshot(&dir, "w1", snapshot(vec![(1, changed)])).unwrap();
+
+        let loaded = load_sweep_snapshot(&dir, "w1").unwrap();
+        assert_eq!(closed_panes(&loaded), vec![(1, vec![2]), (1, vec![7])]);
+    }
+
+    #[test]
+    fn delete_removes_the_snapshot() {
+        let dir = temp_dir("delete");
+        save_sweep_snapshot(&dir, "w1", &snapshot(vec![(1, tab(&[1]))])).unwrap();
+
+        delete_sweep_snapshot(&dir, "w1").unwrap();
+
+        assert!(load_sweep_snapshot(&dir, "w1").is_none());
+        delete_sweep_snapshot(&dir, "w1").unwrap();
+    }
+
+    #[test]
+    fn workspace_ids_that_are_not_plain_names_are_refused() {
+        let dir = temp_dir("bad-id");
+        let snap = snapshot(vec![(1, tab(&[1]))]);
+
+        assert!(save_sweep_snapshot(&dir, "../w1", &snap).is_err());
+        assert!(load_sweep_snapshot(&dir, "../w1").is_none());
+    }
+}

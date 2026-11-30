@@ -1554,6 +1554,7 @@ mod tests {
                             }),
                             agent_resume: None,
                             launch_argv: None,
+                            command_argv: None,
                         },
                     )]),
                     zoomed: false,
@@ -1636,6 +1637,7 @@ mod tests {
                                 agent_session: None,
                                 agent_resume: None,
                                 launch_argv: None,
+                                command_argv: None,
                             },
                         ),
                         (
@@ -1648,6 +1650,7 @@ mod tests {
                                 agent_session: None,
                                 agent_resume: None,
                                 launch_argv: None,
+                                command_argv: None,
                             },
                         ),
                     ]),
@@ -1702,6 +1705,7 @@ mod tests {
                     agent_session: None,
                     agent_resume: None,
                     launch_argv: None,
+                    command_argv: None,
                 },
             )
         };
@@ -1718,6 +1722,7 @@ mod tests {
             }),
             agent_resume: None,
             launch_argv: None,
+            command_argv: None,
         };
         let snapshot = SessionSnapshot {
             version: super::super::snapshot::SNAPSHOT_VERSION,
@@ -1870,6 +1875,7 @@ mod tests {
                             }),
                             agent_resume: None,
                             launch_argv: None,
+                            command_argv: None,
                         },
                     )]),
                     zoomed: false,
@@ -2176,6 +2182,7 @@ mod tests {
                 agent_session: None,
                 agent_resume: None,
                 launch_argv: None,
+                command_argv: None,
             },
         );
         let mut history = SessionHistorySnapshot {

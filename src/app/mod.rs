@@ -141,6 +141,8 @@ pub struct App {
     pub(crate) agent_metadata_deadline: Option<Instant>,
     /// Swept agent panes waiting to be closed, with their close deadline.
     pub(crate) pending_sweep_closes: Vec<(crate::layout::PaneId, Instant)>,
+    /// Where sweep snapshots are written; `None` keeps tests off the disk.
+    pub(crate) sweep_snapshot_dir: Option<std::path::PathBuf>,
     pub(crate) pending_agent_resume_deadline: Option<Instant>,
     startup_per_agent_delay: Duration,
     next_agent_resume_at: Option<Instant>,
@@ -653,6 +655,7 @@ impl App {
             loaded_host_cursor: config.ui.host_cursor,
             agent_metadata_deadline: None,
             pending_sweep_closes: Vec::new(),
+            sweep_snapshot_dir: policy.persist_session.then(crate::session::data_dir),
             pending_agent_resume_deadline: None,
             startup_per_agent_delay: Duration::from_millis(
                 config.session.startup_per_agent_delay_ms.into(),

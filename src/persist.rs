@@ -8,6 +8,7 @@ mod io;
 pub mod plugin_registry;
 mod restore;
 mod snapshot;
+mod sweep;
 mod writer;
 
 pub use self::io::{clear_history, load, load_history};
@@ -19,4 +20,7 @@ pub use self::snapshot::{
     capture, capture_history, DirectionSnapshot, LayoutSnapshot, SessionHistorySnapshot,
     SessionSnapshot, TabSnapshot, WorkspaceSnapshot,
 };
+#[cfg(test)]
+pub(crate) use self::sweep::load_sweep_snapshot;
+pub(crate) use self::sweep::{capture_sweep, merge_sweep_snapshot, SweepSnapshot};
 pub(crate) use self::writer::SessionWriter;

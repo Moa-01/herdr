@@ -63,6 +63,11 @@ impl App {
     /// Carries out one planned workspace sweep. Returns false when nothing was
     /// changed because the fresh pane of a full sweep could not be opened.
     fn execute_workspace_sweep(&mut self, id: &str, planned: &mut PlannedSweep) -> bool {
+        // Capture before the fresh pane exists and before any agent is told to exit.
+        let snapshot = self
+            .sweep_snapshot_dir
+            .is_some()
+            .then(|| self.capture_sweep_snapshot(planned));
         if planned.entry.kind == WorkspaceSweepKind::Full {
             // Open the fresh pane first so the workspace never becomes empty.
             let response = self.handle_tab_create(
@@ -90,6 +95,19 @@ impl App {
                 }
             }
         }
+        if let (Some(dir), Some(snapshot)) = (&self.sweep_snapshot_dir, snapshot) {
+            if let Err(err) =
+                crate::persist::merge_sweep_snapshot(dir, &planned.entry.workspace_id, snapshot)
+            {
+                // ponytail: a full sweep keeps its fresh tab here; nothing is closed.
+                tracing::warn!(
+                    workspace_id = %planned.entry.workspace_id,
+                    err = %err,
+                    "sweep could not save its snapshot; leaving panes open"
+                );
+                return false;
+            }
+        }
         let deadline = Instant::now() + SWEEP_EXIT_GRACE;
         for (pane_id, is_agent) in planned.close.clone() {
             if is_agent {
@@ -100,6 +118,32 @@ impl App {
             }
         }
         true
+    }
+
+    fn capture_sweep_snapshot(&self, planned: &PlannedSweep) -> crate::persist::SweepSnapshot {
+        let closing: Vec<_> = planned
+            .close
+            .iter()
+            .map(|(pane_id, is_agent)| {
+                let command = if *is_agent {
+                    None
+                } else {
+                    self.pane_foreground_command(planned.ws_idx, *pane_id)
+                };
+                (*pane_id, command)
+            })
+            .collect();
+        crate::persist::capture_sweep(
+            &self.state.workspaces[planned.ws_idx],
+            &self.state.terminals,
+            &self.terminal_runtimes,
+            &closing,
+        )
+    }
+
+    fn pane_foreground_command(&self, ws_idx: usize, pane_id: PaneId) -> Option<Vec<String>> {
+        let shell = self.lookup_runtime_sender(ws_idx, pane_id)?.child_pid()?;
+        foreground_command(shell, crate::detect::foreground_job(shell)?)
     }
 
     fn send_sweep_exit_input(&self, ws_idx: usize, pane_id: PaneId) {
@@ -226,6 +270,18 @@ impl App {
             },
         })
     }
+}
+
+/// The command a pane runs in the foreground: the argv of its job's leader,
+/// or `None` when the pane's shell holds the foreground itself.
+fn foreground_command(shell_pid: u32, job: crate::platform::ForegroundJob) -> Option<Vec<String>> {
+    if job.process_group_id == shell_pid {
+        return None;
+    }
+    job.processes
+        .into_iter()
+        .find(|process| process.pid == job.process_group_id)?
+        .argv
 }
 
 #[cfg(test)]
@@ -605,5 +661,176 @@ mod tests {
             Some(focused_cwd)
         );
         shutdown_test_runtimes(&mut app);
+    }
+
+    fn snapshot_dir(app: &mut App, name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "herdr-sweep-api-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        app.sweep_snapshot_dir = Some(dir.clone());
+        dir
+    }
+
+    fn use_exiting_shell(app: &mut App) {
+        app.state.default_shell = super::super::test_support::exiting_test_command().into();
+        app.state.shell_mode = crate::config::ShellModeConfig::NonLogin;
+    }
+
+    fn closed_raw_ids(tab: &crate::persist::TabSnapshot) -> Vec<u32> {
+        let mut ids: Vec<_> = tab.panes.keys().copied().collect();
+        ids.sort();
+        ids
+    }
+
+    fn raw_ids(panes: &[PaneId]) -> Vec<u32> {
+        let mut ids: Vec<_> = panes.iter().map(|pane| pane.raw()).collect();
+        ids.sort();
+        ids
+    }
+
+    #[tokio::test]
+    async fn full_sweep_saves_the_whole_workspace_and_dry_run_saves_nothing() {
+        let mut idle = Workspace::test_new("idle");
+        let shell = idle.test_split(Direction::Horizontal);
+        idle.tabs[0].set_custom_name("work".into());
+        assert!(idle.tabs[0].layout.set_ratio_at(&[], 0.3));
+        idle.test_add_tab(Some("second"));
+        let mut app = app_with(vec![Workspace::test_new("current"), idle]);
+        use_exiting_shell(&mut app);
+        let dir = snapshot_dir(&mut app, "full");
+        let agent_pane = root(&app, 1);
+        set_agent(&mut app, 1, agent_pane, AgentState::Idle);
+        let terminal_id = app.state.workspaces[1]
+            .terminal_id(agent_pane)
+            .cloned()
+            .unwrap();
+        let terminal = app.state.terminals.get_mut(&terminal_id).unwrap();
+        terminal.cwd = "/src/app".into();
+        terminal.persisted_agent_session = Some(crate::agent_resume::PersistedAgentSession {
+            source: "herdr:claude".into(),
+            agent: "claude".into(),
+            session_ref: crate::agent_resume::AgentSessionRef {
+                kind: crate::agent_resume::AgentSessionRefKind::Id,
+                value: "session-1".into(),
+            },
+        });
+        let workspace_id = app.public_workspace_id(1);
+        let tab_numbers: Vec<_> = app.state.workspaces[1]
+            .tabs
+            .iter()
+            .map(|tab| tab.number)
+            .collect();
+
+        sweep(&mut app, dry_run());
+        assert!(crate::persist::load_sweep_snapshot(&dir, &workspace_id).is_none());
+
+        sweep(&mut app, real_run());
+
+        let snapshot =
+            crate::persist::load_sweep_snapshot(&dir, &workspace_id).expect("snapshot saved");
+        let ws = &snapshot.workspace;
+        assert_eq!(ws.public_tab_numbers, tab_numbers, "fresh tab left out");
+        assert_eq!(ws.tabs[0].custom_name.as_deref(), Some("work"));
+        assert_eq!(ws.tabs[1].custom_name.as_deref(), Some("second"));
+        assert_eq!(closed_raw_ids(&ws.tabs[0]), raw_ids(&[agent_pane, shell]));
+        assert_eq!(ws.tabs[1].panes.len(), 1);
+        assert!(matches!(
+            ws.tabs[0].layout,
+            crate::persist::LayoutSnapshot::Split { ratio, .. } if ratio == 0.3
+        ));
+        let agent = &ws.tabs[0].panes[&agent_pane.raw()];
+        assert_eq!(agent.cwd, std::path::PathBuf::from("/src/app"));
+        assert_eq!(
+            agent.agent_session.as_ref().map(|s| s.value.as_str()),
+            Some("session-1")
+        );
+        shutdown_test_runtimes_in(&mut app);
+    }
+
+    #[tokio::test]
+    async fn partial_sweep_saves_closed_panes_and_a_later_sweep_merges_into_it() {
+        let (mut app, working, idle_pane, shell) = with_working_agent();
+        use_exiting_shell(&mut app);
+        let dir = snapshot_dir(&mut app, "partial");
+        let workspace_id = app.public_workspace_id(1);
+        let tab_number = app.state.workspaces[1].tabs[0].number;
+
+        sweep(&mut app, real_run());
+
+        let snapshot = crate::persist::load_sweep_snapshot(&dir, &workspace_id).unwrap();
+        let ws = &snapshot.workspace;
+        assert_eq!(ws.public_tab_numbers, vec![tab_number]);
+        assert_eq!(closed_raw_ids(&ws.tabs[0]), raw_ids(&[idle_pane]));
+        let mut leaves = Vec::new();
+        collect_leaves(&ws.tabs[0].layout, &mut leaves);
+        leaves.sort();
+        assert_eq!(
+            leaves,
+            raw_ids(&[working, idle_pane, shell]),
+            "split position kept"
+        );
+
+        app.close_due_sweep_panes(std::time::Instant::now() + std::time::Duration::from_secs(3));
+        set_agent(&mut app, 1, working, AgentState::Idle);
+        sweep(&mut app, real_run());
+
+        let merged = crate::persist::load_sweep_snapshot(&dir, &workspace_id).unwrap();
+        assert_eq!(merged.workspace.tabs.len(), 1);
+        assert_eq!(
+            closed_raw_ids(&merged.workspace.tabs[0]),
+            raw_ids(&[working, idle_pane, shell])
+        );
+        shutdown_test_runtimes_in(&mut app);
+    }
+
+    fn collect_leaves(layout: &crate::persist::LayoutSnapshot, out: &mut Vec<u32>) {
+        match layout {
+            crate::persist::LayoutSnapshot::Pane(id) => out.push(*id),
+            crate::persist::LayoutSnapshot::Split { first, second, .. } => {
+                collect_leaves(first, out);
+                collect_leaves(second, out);
+            }
+        }
+    }
+
+    fn shutdown_test_runtimes_in(app: &mut App) {
+        super::super::test_support::shutdown_test_runtimes(app);
+    }
+
+    fn process(pid: u32, argv: &[&str]) -> crate::platform::ForegroundProcess {
+        crate::platform::ForegroundProcess {
+            pid,
+            name: argv[0].into(),
+            argv0: Some(argv[0].into()),
+            argv: Some(argv.iter().map(|arg| arg.to_string()).collect()),
+            cmdline: Some(argv.join(" ")),
+        }
+    }
+
+    #[test]
+    fn foreground_command_is_the_job_leader_argv_unless_the_shell_is_idle() {
+        let shell = 10;
+        let dev_server = crate::platform::ForegroundJob {
+            process_group_id: 20,
+            processes: vec![
+                process(21, &["node", "vite"]),
+                process(20, &["npm", "run", "dev"]),
+            ],
+        };
+        let at_prompt = crate::platform::ForegroundJob {
+            process_group_id: shell,
+            processes: vec![process(shell, &["bash"])],
+        };
+
+        assert_eq!(
+            foreground_command(shell, dev_server),
+            Some(vec!["npm".into(), "run".into(), "dev".into()])
+        );
+        assert_eq!(foreground_command(shell, at_prompt), None);
     }
 }
