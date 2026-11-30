@@ -1,0 +1,113 @@
+use super::*;
+use crate::api::schema::{Method, ResponseResult};
+
+fn sweep_result(workspaces: serde_json::Value) -> ResponseResult {
+    serde_json::from_value(serde_json::json!({
+        "type": "workspace_sweep",
+        "dry_run": true,
+        "workspaces": workspaces,
+    }))
+    .expect("sweep result")
+}
+
+fn pane(pane_id: &str, workspace_id: &str, agent: Option<&str>) -> serde_json::Value {
+    let mut pane = serde_json::json!({
+        "pane_id": pane_id,
+        "terminal_id": pane_id,
+        "workspace_id": workspace_id,
+        "tab_id": "tab",
+        "focused": false,
+        "agent_status": "idle",
+        "revision": 0,
+    });
+    if let Some(agent) = agent {
+        pane["agent"] = agent.into();
+    }
+    pane
+}
+
+fn two_workspace_plan() -> ResponseResult {
+    sweep_result(serde_json::json!([
+        {
+            "workspace_id": "ws_2",
+            "label": "api",
+            "kind": "full",
+            "panes": [pane("p1", "ws_2", Some("claude")), pane("p2", "ws_2", None)],
+        },
+        {
+            "workspace_id": "ws_3",
+            "label": "web",
+            "kind": "partial",
+            "panes": [pane("p3", "ws_3", Some("codex"))],
+        },
+    ]))
+}
+
+fn sweep_methods(outcome: &ClientShellInput) -> Vec<&crate::api::schema::WorkspaceSweepParams> {
+    outcome
+        .actions
+        .iter()
+        .filter_map(|action| match action {
+            ClientShellAction::Endpoint { request, .. } => match &request.method {
+                Method::WorkspaceSweep(params) => Some(params),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// Presses the sweep binding and answers its dry run with `plan`.
+fn press_sweep(plan: ResponseResult) -> (ClientShellState, bool) {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    let mut pressed = ClientShellInput::default();
+    state.record_binding(
+        crate::input::KeybindMatch::Action(crate::input::KeybindAction::SweepWorkspaces),
+        &mut pressed,
+    );
+    let [params] = sweep_methods(&pressed)[..] else {
+        panic!("sweep binding should ask for a dry run");
+    };
+    assert!(params.dry_run && !params.force && params.workspace_id.is_none());
+    let [ClientShellAction::Endpoint { request, .. }] = &pressed.actions[..] else {
+        panic!("one endpoint request");
+    };
+    let request_id = request.id.clone();
+    let (repaint, actions) = state.handle_endpoint_result("boot-1", &request_id, Ok(plan));
+    assert!(actions.is_empty());
+    (state, repaint)
+}
+
+#[test]
+fn sweep_binding_confirms_the_dry_run_counts_then_sweeps() {
+    let (mut state, repaint) = press_sweep(two_workspace_plan());
+    assert!(repaint);
+    let text = frame_rows(&state.compose(106, 24).unwrap()).join("\n");
+    assert!(text.contains("Sweep 2 workspaces: close 3 panes, end 2 agents?"));
+
+    let accepted = state.handle_input_bytes(b"\r");
+    let [params] = sweep_methods(&accepted)[..] else {
+        panic!("confirming should run the sweep");
+    };
+    assert!(!params.dry_run && !params.force && params.workspace_id.is_none());
+    assert!(state.overlay.is_none());
+}
+
+#[test]
+fn declining_the_sweep_changes_nothing() {
+    let (mut state, _) = press_sweep(two_workspace_plan());
+    let cancelled = state.handle_input_bytes(b"\x1b");
+    assert!(sweep_methods(&cancelled).is_empty());
+    assert!(state.overlay.is_none());
+}
+
+#[test]
+fn nothing_to_sweep_shows_a_message_instead_of_a_prompt() {
+    let (mut state, repaint) = press_sweep(sweep_result(serde_json::json!([])));
+    assert!(repaint);
+    assert!(state.overlay.is_none());
+    let text = frame_rows(&state.compose(106, 24).unwrap()).join("\n");
+    assert!(text.contains("Nothing to sweep"));
+}

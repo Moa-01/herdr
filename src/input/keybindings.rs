@@ -24,6 +24,7 @@ pub(crate) enum KeybindAction {
     RemoveWorktree,
     RenameWorkspace,
     CloseWorkspace,
+    SweepWorkspaces,
     SwitchWorkspace(usize),
     SwitchTab(usize),
     FocusAgent(usize),
@@ -106,6 +107,7 @@ pub(crate) fn resolve_non_indexed_action(
         (&keybinds.remove_worktree, KeybindAction::RemoveWorktree),
         (&keybinds.rename_workspace, KeybindAction::RenameWorkspace),
         (&keybinds.close_workspace, KeybindAction::CloseWorkspace),
+        (&keybinds.sweep_workspaces, KeybindAction::SweepWorkspaces),
         (
             &keybinds.previous_workspace,
             KeybindAction::PreviousWorkspace,
@@ -264,6 +266,27 @@ mod tests {
     use crossterm::event::{KeyCode, KeyModifiers};
 
     use super::*;
+
+    #[test]
+    fn sweep_workspaces_defaults_to_prefix_backtick_and_is_configurable() {
+        let backtick = TerminalKey::new(KeyCode::Char('`'), KeyModifiers::empty());
+        assert!(matches!(
+            resolve_prefix_binding(&crate::config::Config::default().keybinds(), &backtick),
+            Some(KeybindMatch::Action(KeybindAction::SweepWorkspaces))
+        ));
+        let config: crate::config::Config =
+            toml::from_str("[keys]\nsweep_workspaces = \"prefix+shift+z\"").unwrap();
+        assert!(config.collect_diagnostics().is_empty());
+        let keybinds = config.keybinds();
+        assert!(resolve_prefix_binding(&keybinds, &backtick).is_none());
+        assert!(matches!(
+            resolve_prefix_binding(
+                &keybinds,
+                &TerminalKey::new(KeyCode::Char('z'), KeyModifiers::SHIFT)
+            ),
+            Some(KeybindMatch::Action(KeybindAction::SweepWorkspaces))
+        ));
+    }
 
     #[test]
     fn clear_pane_is_unbound_by_default_and_configurable() {

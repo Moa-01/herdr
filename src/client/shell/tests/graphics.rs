@@ -262,6 +262,7 @@ fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
             tab_target: None,
             title: "close".into(),
             detail: "confirm".into(),
+            sweep: false,
         }),
         ClientShellOverlay::Help(ClientHelpOverlay {
             query: TextEditor::default(),

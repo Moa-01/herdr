@@ -536,6 +536,12 @@
           "description": "Close the selected workspace."
         },
         {
+          "key": "keys.sweep_workspaces",
+          "type": "keybinding",
+          "default": "\"prefix+backtick\"",
+          "description": "Sweep every workspace except the current one, like `herdr workspace sweep`. Shows the dry-run counts in a confirm prompt first, or a short message when there is nothing to sweep."
+        },
+        {
           "key": "keys.workspace_picker",
           "type": "keybinding",
           "default": "\"prefix+w\"",

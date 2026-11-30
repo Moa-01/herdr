@@ -123,6 +123,20 @@ impl ClientShellState {
                     outcome.repaint = true;
                     return;
                 }
+                if action == crate::input::KeybindAction::SweepWorkspaces {
+                    self.push_endpoint_method_with_kind(
+                        crate::api::schema::Method::WorkspaceSweep(
+                            crate::api::schema::WorkspaceSweepParams {
+                                workspace_id: None,
+                                force: false,
+                                dry_run: true,
+                            },
+                        ),
+                        PendingEndpointKind::SweepPreview,
+                        outcome,
+                    );
+                    return;
+                }
                 if action == crate::input::KeybindAction::ClosePane {
                     if let Some(pane_id) = self
                         .snapshot
@@ -842,6 +856,15 @@ impl ClientShellState {
                     Err(_) => true,
                 };
                 return (repaint, Vec::new());
+            }
+            PendingEndpointKind::SweepPreview => {
+                if let Ok(crate::api::schema::ResponseResult::WorkspaceSweep {
+                    workspaces, ..
+                }) = result
+                {
+                    self.open_sweep_confirmation(&workspaces);
+                }
+                return (true, Vec::new());
             }
             kind @ (PendingEndpointKind::IntegrationList
             | PendingEndpointKind::IntegrationInstall) => {

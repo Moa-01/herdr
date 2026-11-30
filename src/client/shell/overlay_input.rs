@@ -1082,7 +1082,13 @@ impl ClientShellState {
             return;
         };
         outcome.repaint = true;
-        let method = if let Some(target) = confirm.tab_target {
+        let method = if confirm.sweep {
+            crate::api::schema::Method::WorkspaceSweep(crate::api::schema::WorkspaceSweepParams {
+                workspace_id: None,
+                force: false,
+                dry_run: false,
+            })
+        } else if let Some(target) = confirm.tab_target {
             if target.workspace.endpoint_id != self.active_endpoint_id
                 || !self.navigation_target_valid(&target.workspace)
                 || !self.snapshot.as_deref().is_some_and(|snapshot| {
@@ -1214,8 +1220,58 @@ impl ClientShellState {
                     "Close workspace?".to_owned()
                 },
                 detail: format!("{} — {scope}", workspace.label),
+                sweep: false,
             },
         ));
         true
+    }
+
+    /// Asks before running the sweep a dry run planned, or says there is nothing to sweep.
+    pub(super) fn open_sweep_confirmation(
+        &mut self,
+        workspaces: &[crate::api::schema::WorkspaceSweepEntry],
+    ) {
+        if workspaces.is_empty() {
+            self.push_endpoint_notice(
+                ClientEndpointNoticeKind::Rejected,
+                "workspace.sweep:empty",
+                "Nothing to sweep",
+                "No idle agents outside the current workspace.",
+            );
+            return;
+        }
+        let count = |n: usize, noun: &str| {
+            if n == 1 {
+                format!("1 {noun}")
+            } else {
+                format!("{n} {noun}s")
+            }
+        };
+        let panes = workspaces.iter().map(|entry| entry.panes.len()).sum();
+        let agents = workspaces
+            .iter()
+            .flat_map(|entry| &entry.panes)
+            .filter(|pane| pane.agent.is_some())
+            .count();
+        let labels = workspaces
+            .iter()
+            .map(|entry| entry.label.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        self.overlay = Some(ClientShellOverlay::ConfirmClose(
+            ClientConfirmCloseOverlay {
+                workspace_id: String::new(),
+                close_group: false,
+                tab_target: None,
+                title: format!(
+                    "Sweep {}: close {}, end {}?",
+                    count(workspaces.len(), "workspace"),
+                    count(panes, "pane"),
+                    count(agents, "agent")
+                ),
+                detail: labels,
+                sweep: true,
+            },
+        ));
     }
 }
