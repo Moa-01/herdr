@@ -7,6 +7,7 @@
 //! holds only the panes the sweep closed. A full sweep closes every leaf; in a
 //! partial sweep the leaves missing from `panes` are panes that stayed open.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -118,12 +119,59 @@ pub(crate) fn merge_sweep_snapshot(
         return save_sweep_snapshot(dir, workspace_id, &new);
     };
     let ws = &mut merged.workspace;
-    for (tab, number) in new
+    // Raw pane ids restart after a server restart; public pane numbers do not.
+    // Move the new ids into the file's id space through the public numbers.
+    let stored: HashMap<usize, u32> = ws
+        .public_pane_numbers
+        .iter()
+        .map(|(raw, number)| (*number, *raw))
+        .collect();
+    let mut next_raw = ws
+        .tabs
+        .iter()
+        .flat_map(|tab| layout_panes(&tab.layout))
+        .chain(ws.public_pane_numbers.keys().copied())
+        .max()
+        .unwrap_or(0)
+        + 1;
+    let mut new_ids = HashMap::new();
+    for raw in new
+        .workspace
+        .tabs
+        .iter()
+        .flat_map(|tab| layout_panes(&tab.layout))
+    {
+        let number = new.workspace.public_pane_numbers.get(&raw).copied();
+        let id = number.and_then(|number| stored.get(&number).copied());
+        let id = *new_ids.entry(raw).or_insert_with(|| {
+            id.unwrap_or_else(|| {
+                if raw >= next_raw {
+                    next_raw = raw + 1;
+                    return raw;
+                }
+                next_raw += 1;
+                next_raw - 1
+            })
+        });
+        if let Some(number) = number {
+            ws.public_pane_numbers.insert(id, number);
+        }
+    }
+    let map = |raw: u32| new_ids.get(&raw).copied().unwrap_or(raw);
+    for (mut tab, number) in new
         .workspace
         .tabs
         .into_iter()
         .zip(new.workspace.public_tab_numbers)
     {
+        remap_layout(&mut tab.layout, &map);
+        tab.panes = tab
+            .panes
+            .into_iter()
+            .map(|(raw, p)| (map(raw), p))
+            .collect();
+        tab.focused = tab.focused.map(map);
+        tab.root_pane = tab.root_pane.map(map);
         let existing = ws
             .public_tab_numbers
             .iter()
@@ -140,8 +188,6 @@ pub(crate) fn merge_sweep_snapshot(
             }
         }
     }
-    ws.public_pane_numbers
-        .extend(new.workspace.public_pane_numbers);
     save_sweep_snapshot(dir, workspace_id, &merged)
 }
 
@@ -151,10 +197,26 @@ pub(crate) fn delete_sweep_snapshot(dir: &Path, workspace_id: &str) -> std::io::
 }
 
 fn layout_has_pane(layout: &LayoutSnapshot, id: u32) -> bool {
+    layout_panes(layout).contains(&id)
+}
+
+fn layout_panes(layout: &LayoutSnapshot) -> Vec<u32> {
     match layout {
-        LayoutSnapshot::Pane(pane) => *pane == id,
+        LayoutSnapshot::Pane(pane) => vec![*pane],
         LayoutSnapshot::Split { first, second, .. } => {
-            layout_has_pane(first, id) || layout_has_pane(second, id)
+            let mut panes = layout_panes(first);
+            panes.extend(layout_panes(second));
+            panes
+        }
+    }
+}
+
+fn remap_layout(layout: &mut LayoutSnapshot, map: &impl Fn(u32) -> u32) {
+    match layout {
+        LayoutSnapshot::Pane(pane) => *pane = map(*pane),
+        LayoutSnapshot::Split { first, second, .. } => {
+            remap_layout(first, map);
+            remap_layout(second, map);
         }
     }
 }
@@ -293,6 +355,35 @@ mod tests {
 
         let loaded = load_sweep_snapshot(&dir, "w1").unwrap();
         assert_eq!(closed_panes(&loaded), vec![(1, vec![2]), (1, vec![7])]);
+    }
+
+    #[test]
+    fn merge_tells_apart_panes_that_reuse_a_raw_id_after_a_restart() {
+        let dir = temp_dir("merge-restart");
+        merge_sweep_snapshot(&dir, "w1", snapshot(vec![(1, tab(&[2]))])).unwrap();
+        let mut reused = tab(&[]);
+        reused.layout = LayoutSnapshot::Pane(2);
+        reused.panes.insert(2, pane("/src/other"));
+        let mut after_restart = snapshot(vec![(1, reused)]);
+        after_restart.workspace.public_pane_numbers = HashMap::from([(2, 5)]);
+
+        merge_sweep_snapshot(&dir, "w1", after_restart).unwrap();
+
+        let ws = load_sweep_snapshot(&dir, "w1").unwrap().workspace;
+        let mut closed: Vec<_> = ws
+            .tabs
+            .iter()
+            .flat_map(|tab| tab.panes.iter())
+            .map(|(raw, pane)| (ws.public_pane_numbers[raw], pane.cwd.clone()))
+            .collect();
+        closed.sort();
+        assert_eq!(
+            closed,
+            vec![
+                (2, PathBuf::from("/src/2")),
+                (5, PathBuf::from("/src/other"))
+            ]
+        );
     }
 
     #[test]

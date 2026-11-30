@@ -788,6 +788,19 @@ mod tests {
         shutdown_test_runtimes_in(&mut app);
     }
 
+    #[test]
+    fn sweep_that_cannot_save_its_snapshot_closes_nothing() {
+        let (mut app, _working, idle_pane, _shell) = with_working_agent();
+        let blocked = snapshot_dir(&mut app, "blocked");
+        std::fs::write(&blocked, "not a directory").unwrap();
+
+        let (_, done) = sweep(&mut app, real_run());
+
+        assert!(done.is_empty(), "{done:?}");
+        assert!(app.next_sweep_close_deadline().is_none());
+        assert!(pane_exists(&app, idle_pane));
+    }
+
     fn collect_leaves(layout: &crate::persist::LayoutSnapshot, out: &mut Vec<u32>) {
         match layout {
             crate::persist::LayoutSnapshot::Pane(id) => out.push(*id),
